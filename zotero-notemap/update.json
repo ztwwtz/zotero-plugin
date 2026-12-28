@@ -3,8 +3,8 @@
     "notemap@zotero.local": {
       "updates": [
         {
-          "version": "0.1.8",
-          "update_link": "https://github.com/ztwwtz/zotero-plugin/releases/download/notemap-v0.1.8/zotero-notemap-0.1.8.xpi",
+          "version": "0.1.9",
+          "update_link": "https://github.com/ztwwtz/zotero-plugin/releases/download/notemap-v0.1.9/zotero-notemap-0.1.9.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",

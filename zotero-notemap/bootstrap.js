@@ -12,7 +12,7 @@ var openTabInstance = null;
 var windowListener = null;
 var pluginRootURI = "";
 var pluginIDGlobal = "notemap@zotero.local";
-var pluginVersionGlobal = "0.1.8";
+var pluginVersionGlobal = "0.1.9";
 
 function tr(key, vars) {
   return typeof NoteMapI18n !== "undefined" ? NoteMapI18n.t(key, vars) : key;
@@ -30,6 +30,12 @@ function getMainWindow() {
 }
 
 async function openTagManagerTab() {
+  if (!noteMapStore) {
+    if (typeof Zotero.__noteMapOpenTagManager === "function" && Zotero.__noteMapOpenTagManager !== openTagManagerTab) {
+      return Zotero.__noteMapOpenTagManager();
+    }
+    return;
+  }
   let win = getMainWindow();
   if (!win || !win.Zotero_Tabs) return;
 
@@ -129,7 +135,9 @@ function addToolbarButton(win) {
   btn.setAttribute("label", tr("toolbarLabel"));
   btn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-tag.svg")`;
   btn.addEventListener("command", () => {
-    openTagManagerTab();
+    if (typeof Zotero.__noteMapOpenTagManager === "function") {
+      Zotero.__noteMapOpenTagManager();
+    }
   });
 
   // Insert right before the quick search textbox if present, otherwise append
@@ -215,11 +223,24 @@ function registerReaderToolbarButton(pluginID) {
     btn.appendChild(svg);
 
     btn.addEventListener("click", () => {
-      openTagManagerTab();
+      if (typeof Zotero.__noteMapOpenTagManager === "function") {
+        Zotero.__noteMapOpenTagManager();
+      }
     });
     append(btn);
   };
   Zotero.Reader.registerEventListener("renderToolbar", readerToolbarHandler, pluginID);
+}
+
+function removeReaderToolbarButtons() {
+  try {
+    let readers = (Zotero.Reader && Zotero.Reader._readers) || [];
+    for (let r of readers) {
+      let doc = r && r._iframeWindow && r._iframeWindow.document;
+      let btn = doc && doc.getElementById("zotero-notemap-reader-tag-btn");
+      if (btn) btn.remove();
+    }
+  } catch (_e) {}
 }
 
 function watchAuxiliaryWindows() {
@@ -292,7 +313,12 @@ async function startup({ id, version, rootURI }) {
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tag-manager.js", { ignoreCache: true });
 
   noteMapStore = new NoteMapStore();
-  noteMapPatcher = new NoteMapTagsBoxPatcher(noteMapStore, () => openTagManagerTab());
+  Zotero.__noteMapOpenTagManager = openTagManagerTab;
+  noteMapPatcher = new NoteMapTagsBoxPatcher(noteMapStore, () => {
+    if (typeof Zotero.__noteMapOpenTagManager === "function") {
+      Zotero.__noteMapOpenTagManager();
+    }
+  });
   noteMapStore.initSync().catch((e) => Zotero.logError(e));
 
   unsubscribeLocaleBootstrap = NoteMapI18n.subscribe(() => {
@@ -387,6 +413,11 @@ function shutdown() {
       } catch (_e) {}
     }
     readerToolbarHandler = null;
+    removeReaderToolbarButtons();
+
+    if (Zotero.__noteMapOpenTagManager === openTagManagerTab) {
+      delete Zotero.__noteMapOpenTagManager;
+    }
 
     if (windowListener) {
       Services.wm.removeListener(windowListener);
