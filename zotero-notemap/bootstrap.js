@@ -1,4 +1,4 @@
-/* global Zotero, Services, ChromeUtils, Components */
+/* global Zotero, Services, ChromeUtils, Components, NoteMapI18n, NoteMapStore, NoteMapTagsBoxPatcher, NoteMapTagManagerView, NoteMapCanvasView */
 "use strict";
 
 var chromeHandle;
@@ -9,17 +9,21 @@ var readerToolbarHandler = null;
 var unsubscribeLocaleBootstrap = null;
 var openTabID = null;
 var openTabInstance = null;
+var openCanvasTabID = null;
+var openCanvasTabInstance = null;
 var windowListener = null;
 var pluginRootURI = "";
 var pluginIDGlobal = "notemap@zotero.local";
-var pluginVersionGlobal = "0.1.9";
+var pluginVersionGlobal = "0.2.0";
+
+const TOOLBAR_TAG_BTN_ID = "zotero-notemap-toolbar-tag-manager";
+const TOOLBAR_CANVAS_BTN_ID = "zotero-notemap-toolbar-canvas-map";
+const TAB_TYPE_MANAGER = "notemap-tag-manager";
+const TAB_TYPE_CANVAS = "notemap-canvas-map";
 
 function tr(key, vars) {
   return typeof NoteMapI18n !== "undefined" ? NoteMapI18n.t(key, vars) : key;
 }
-
-const TOOLBAR_BTN_ID = "zotero-notemap-toolbar-tag-manager";
-const TAB_TYPE = "notemap-tag-manager";
 
 function log(msg) {
   Zotero.debug("[NoteMap] " + msg);
@@ -27,6 +31,14 @@ function log(msg) {
 
 function getMainWindow() {
   return Zotero.getMainWindow();
+}
+
+function renderMountError(win, container, e) {
+  let errDiv = win.document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+  errDiv.style.cssText =
+    "padding:24px;font-family:sans-serif;color:#b91c1c;background:#fef2f2;height:100%;width:100%;box-sizing:border-box;white-space:pre-wrap;";
+  errDiv.textContent = tr("mountErrorPrefix") + (e && e.message ? e.message : String(e)) + (e && e.stack ? "\n\n" + e.stack : "");
+  container.replaceChildren(errDiv);
 }
 
 async function openTagManagerTab() {
@@ -39,7 +51,6 @@ async function openTagManagerTab() {
   let win = getMainWindow();
   if (!win || !win.Zotero_Tabs) return;
 
-  // Reuse existing tab if already open
   if (openTabID) {
     let existing = win.document.getElementById(openTabID);
     if (existing) {
@@ -50,7 +61,7 @@ async function openTagManagerTab() {
   }
 
   let { id, container } = win.Zotero_Tabs.add({
-    type: TAB_TYPE,
+    type: TAB_TYPE_MANAGER,
     title: tr("pluginTitle"),
     data: {},
     select: true,
@@ -83,17 +94,96 @@ async function openTagManagerTab() {
       version: pluginVersionGlobal,
       openItem: async (itemSummary) => {
         await openTargetItem(itemSummary);
+      },
+      openCanvasMap: (collectionId) => {
+        openCanvasMapTab(collectionId);
       }
     };
 
     openTabInstance = NoteMapTagManagerView.mount(container, host, cssText, htmlText);
   } catch (e) {
     Zotero.logError(e);
-    let errDiv = win.document.createElementNS("http://www.w3.org/1999/xhtml", "div");
-    errDiv.style.cssText = "padding:24px;font-family:sans-serif;color:#b91c1c;background:#fef2f2;height:100%;width:100%;box-sizing:border-box;";
-    errDiv.textContent = tr("mountErrorPrefix") + (e && e.message ? e.message : String(e)) + (e && e.stack ? "\n\n" + e.stack : "");
-    errDiv.style.whiteSpace = "pre-wrap";
-    container.replaceChildren(errDiv);
+    renderMountError(win, container, e);
+  }
+}
+
+async function openCanvasMapTab(collectionId = null) {
+  if (!noteMapStore) {
+    if (typeof Zotero.__noteMapOpenCanvasMap === "function" && Zotero.__noteMapOpenCanvasMap !== openCanvasMapTab) {
+      return Zotero.__noteMapOpenCanvasMap(collectionId);
+    }
+    return;
+  }
+  let win = getMainWindow();
+  if (!win || !win.Zotero_Tabs) return;
+
+  if (openCanvasTabID) {
+    let existing = win.document.getElementById(openCanvasTabID);
+    if (existing) {
+      win.Zotero_Tabs.select(openCanvasTabID);
+      if (collectionId && openCanvasTabInstance && typeof openCanvasTabInstance.setCollectionScope === "function") {
+        openCanvasTabInstance.setCollectionScope(collectionId);
+      }
+      return;
+    }
+    openCanvasTabID = null;
+  }
+
+  let { id, container } = win.Zotero_Tabs.add({
+    type: TAB_TYPE_CANVAS,
+    title: tr("canvasTitle"),
+    data: {},
+    select: true,
+    onClose: () => {
+      if (openCanvasTabInstance) {
+        try {
+          openCanvasTabInstance.destroy();
+        } catch (_e) {}
+        openCanvasTabInstance = null;
+      }
+      if (openCanvasTabID === id) {
+        openCanvasTabID = null;
+      }
+    }
+  });
+  openCanvasTabID = id;
+
+  try {
+    let [cssText, htmlText] = await Promise.all([
+      Zotero.File.getResourceAsync(pluginRootURI + "content/canvas-map.css"),
+      Zotero.File.getResourceAsync(pluginRootURI + "content/canvas-map.html")
+    ]);
+
+    let host = {
+      Zotero,
+      Services,
+      i18n: NoteMapI18n,
+      mainWindow: win,
+      store: noteMapStore,
+      version: pluginVersionGlobal,
+      openItem: async (itemSummary) => {
+        await openTargetItem(itemSummary);
+      },
+      openPdf: async (attachmentID) => {
+        if (attachmentID) {
+          await Zotero.Reader.open(attachmentID);
+        }
+      },
+      locatePaper: async (paperID) => {
+        if (paperID && win.ZoteroPane) {
+          win.Zotero_Tabs.select("zotero-pane");
+          await win.ZoteroPane.selectItem(paperID);
+        }
+      },
+      openTagManager: () => {
+        openTagManagerTab();
+      }
+    };
+
+    openCanvasTabInstance = NoteMapCanvasView.mount(container, host, cssText, htmlText, { collectionId });
+  } catch (e) {
+    Zotero.logError(e);
+    renderMountError(win, container, e);
   }
 }
 
@@ -120,69 +210,121 @@ async function openTargetItem(itemSummary) {
   }
 }
 
-function addToolbarButton(win) {
+function addToolbarButtons(win) {
   if (!win || !win.document) return;
-  if (win.document.getElementById(TOOLBAR_BTN_ID)) return;
-
   let toolbar = win.document.getElementById("zotero-items-toolbar");
   if (!toolbar) return;
 
-  let btn = win.document.createXULElement("toolbarbutton");
-  btn.id = TOOLBAR_BTN_ID;
-  btn.className = "zotero-tb-button";
-  btn.setAttribute("tabindex", "-1");
-  btn.setAttribute("tooltiptext", tr("toolbarTooltip"));
-  btn.setAttribute("label", tr("toolbarLabel"));
-  btn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-tag.svg")`;
-  btn.addEventListener("command", () => {
-    if (typeof Zotero.__noteMapOpenTagManager === "function") {
-      Zotero.__noteMapOpenTagManager();
-    }
-  });
-
-  // Insert right before the quick search textbox if present, otherwise append
   let searchBox = win.document.getElementById("zotero-tb-search");
-  if (searchBox && searchBox.parentNode === toolbar) {
-    toolbar.insertBefore(btn, searchBox);
-  } else {
-    toolbar.appendChild(btn);
+  let insertTarget = searchBox && searchBox.parentNode === toolbar ? searchBox : null;
+
+  if (!win.document.getElementById(TOOLBAR_CANVAS_BTN_ID)) {
+    let canvasBtn = win.document.createXULElement("toolbarbutton");
+    canvasBtn.id = TOOLBAR_CANVAS_BTN_ID;
+    canvasBtn.className = "zotero-tb-button";
+    canvasBtn.setAttribute("tabindex", "-1");
+    canvasBtn.setAttribute("tooltiptext", tr("canvasToolbarTooltip"));
+    canvasBtn.setAttribute("label", tr("canvasToolbarLabel"));
+    canvasBtn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-canvas.svg")`;
+    canvasBtn.addEventListener("command", () => {
+      if (typeof Zotero.__noteMapOpenCanvasMap === "function") {
+        Zotero.__noteMapOpenCanvasMap();
+      }
+    });
+    if (insertTarget) toolbar.insertBefore(canvasBtn, insertTarget);
+    else toolbar.appendChild(canvasBtn);
+  }
+
+  if (!win.document.getElementById(TOOLBAR_TAG_BTN_ID)) {
+    let tagBtn = win.document.createXULElement("toolbarbutton");
+    tagBtn.id = TOOLBAR_TAG_BTN_ID;
+    tagBtn.className = "zotero-tb-button";
+    tagBtn.setAttribute("tabindex", "-1");
+    tagBtn.setAttribute("tooltiptext", tr("toolbarTooltip"));
+    tagBtn.setAttribute("label", tr("toolbarLabel"));
+    tagBtn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-tag.svg")`;
+    tagBtn.addEventListener("command", () => {
+      if (typeof Zotero.__noteMapOpenTagManager === "function") {
+        Zotero.__noteMapOpenTagManager();
+      }
+    });
+    if (insertTarget) toolbar.insertBefore(tagBtn, insertTarget);
+    else toolbar.appendChild(tagBtn);
   }
 }
 
-function removeToolbarButton(win) {
+function removeToolbarButtons(win) {
   if (!win || !win.document) return;
-  let btn = win.document.getElementById(TOOLBAR_BTN_ID);
-  if (btn) btn.remove();
+  for (let id of [TOOLBAR_CANVAS_BTN_ID, TOOLBAR_TAG_BTN_ID]) {
+    let btn = win.document.getElementById(id);
+    if (btn) btn.remove();
+  }
 }
 
 function registerMenus(pluginID) {
   if (!Zotero.MenuManager || typeof Zotero.MenuManager.registerMenu !== "function") {
     return;
   }
-  let targets = [
-    { id: "notemap-tools-tag-manager", target: "main/menubar/tools" },
-    { id: "notemap-collection-tag-manager", target: "main/library/collection" }
-  ];
-  for (let t of targets) {
-    let regID = Zotero.MenuManager.registerMenu({
-      menuID: t.id,
-      pluginID,
-      target: t.target,
-      menus: [
-        {
-          menuType: "menuitem",
-          l10nID: "notemap-menu-open-tag-manager",
-          icon: `${pluginRootURI}content/icons/notemap-tag.svg`,
-          onCommand: () => {
-            openTagManagerTab();
+
+  let toolsReg = Zotero.MenuManager.registerMenu({
+    menuID: "notemap-tools-menu",
+    pluginID,
+    target: "main/menubar/tools",
+    menus: [
+      {
+        menuType: "menuitem",
+        l10nID: "notemap-menu-open-canvas-map",
+        icon: `${pluginRootURI}content/icons/notemap-canvas.svg`,
+        onCommand: () => {
+          if (typeof Zotero.__noteMapOpenCanvasMap === "function") {
+            Zotero.__noteMapOpenCanvasMap();
           }
         }
-      ]
-    });
-    if (regID) {
-      registeredMenuIDs.push(regID);
-    }
-  }
+      },
+      {
+        menuType: "menuitem",
+        l10nID: "notemap-menu-open-tag-manager",
+        icon: `${pluginRootURI}content/icons/notemap-tag.svg`,
+        onCommand: () => {
+          if (typeof Zotero.__noteMapOpenTagManager === "function") {
+            Zotero.__noteMapOpenTagManager();
+          }
+        }
+      }
+    ]
+  });
+  if (toolsReg) registeredMenuIDs.push(toolsReg);
+
+  let colReg = Zotero.MenuManager.registerMenu({
+    menuID: "notemap-collection-menu",
+    pluginID,
+    target: "main/library/collection",
+    menus: [
+      {
+        menuType: "menuitem",
+        l10nID: "notemap-menu-open-canvas-map",
+        icon: `${pluginRootURI}content/icons/notemap-canvas.svg`,
+        onCommand: () => {
+          let win = getMainWindow();
+          let col = win && win.ZoteroPane && win.ZoteroPane.getSelectedCollection();
+          if (typeof Zotero.__noteMapOpenCanvasMap === "function") {
+            Zotero.__noteMapOpenCanvasMap(col ? col.id : null);
+          }
+        }
+      },
+      {
+        menuType: "menuitem",
+        l10nID: "notemap-menu-open-tag-manager",
+        icon: `${pluginRootURI}content/icons/notemap-tag.svg`,
+        onCommand: () => {
+          if (typeof Zotero.__noteMapOpenTagManager === "function") {
+            Zotero.__noteMapOpenTagManager();
+          }
+        }
+      }
+    ]
+  });
+  if (colReg) registeredMenuIDs.push(colReg);
 }
 
 function registerReaderToolbarButton(pluginID) {
@@ -209,7 +351,10 @@ function registerReaderToolbarButton(pluginID) {
     svg.setAttribute("viewBox", "0 0 16 16");
     svg.setAttribute("fill", "none");
     let path = doc.createElementNS(svgNS, "path");
-    path.setAttribute("d", "M2.25 3.75A1.5 1.5 0 0 1 3.75 2.25h4.19a1.5 1.5 0 0 1 1.06.44l4.56 4.56a1.5 1.5 0 0 1 0 2.12l-4.19 4.19a1.5 1.5 0 0 1-2.12 0L2.69 9a1.5 1.5 0 0 1-.44-1.06V3.75Z");
+    path.setAttribute(
+      "d",
+      "M2.25 3.75A1.5 1.5 0 0 1 3.75 2.25h4.19a1.5 1.5 0 0 1 1.06.44l4.56 4.56a1.5 1.5 0 0 1 0 2.12l-4.19 4.19a1.5 1.5 0 0 1-2.12 0L2.69 9a1.5 1.5 0 0 1-.44-1.06V3.75Z"
+    );
     path.setAttribute("stroke", "currentColor");
     path.setAttribute("stroke-width", "1.35");
     path.setAttribute("stroke-linejoin", "round");
@@ -253,11 +398,7 @@ function watchAuxiliaryWindows() {
         domWindow.removeEventListener("load", onLoad, false);
         let href = domWindow.location && domWindow.location.href;
         if (href && (href.includes("reader.xhtml") || href.includes("note.xhtml") || href.includes("zoteroPane.xhtml"))) {
-          if (unsubscribeLocaleBootstrap) {
-      unsubscribeLocaleBootstrap();
-      unsubscribeLocaleBootstrap = null;
-    }
-    if (noteMapPatcher) {
+          if (noteMapPatcher) {
             noteMapPatcher.patchWindow(domWindow);
           }
         }
@@ -273,7 +414,6 @@ function watchAuxiliaryWindows() {
   };
   Services.wm.addListener(windowListener);
 
-  // Also patch any already-open reader/note windows
   let enumerator = Services.wm.getEnumerator(null);
   while (enumerator.hasMoreElements()) {
     let w = enumerator.getNext();
@@ -306,14 +446,16 @@ async function startup({ id, version, rootURI }) {
     Services.obs.notifyObservers(null, "chrome-flush-caches");
   } catch (_e) {}
 
-  // Load core modules into bootstrap scope without stale startup/JAR cache
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/i18n.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/store.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tagsBoxPatcher.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tag-manager.js", { ignoreCache: true });
+  Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/canvas-map.js", { ignoreCache: true });
 
   noteMapStore = new NoteMapStore();
   Zotero.__noteMapOpenTagManager = openTagManagerTab;
+  Zotero.__noteMapOpenCanvasMap = openCanvasMapTab;
+
   noteMapPatcher = new NoteMapTagsBoxPatcher(noteMapStore, () => {
     if (typeof Zotero.__noteMapOpenTagManager === "function") {
       Zotero.__noteMapOpenTagManager();
@@ -323,14 +465,24 @@ async function startup({ id, version, rootURI }) {
 
   unsubscribeLocaleBootstrap = NoteMapI18n.subscribe(() => {
     for (let win of Zotero.getMainWindows()) {
-      let btn = win.document && win.document.getElementById(TOOLBAR_BTN_ID);
-      if (btn) {
-        btn.setAttribute("tooltiptext", tr("toolbarTooltip"));
-        btn.setAttribute("label", tr("toolbarLabel"));
+      let tagBtn = win.document && win.document.getElementById(TOOLBAR_TAG_BTN_ID);
+      if (tagBtn) {
+        tagBtn.setAttribute("tooltiptext", tr("toolbarTooltip"));
+        tagBtn.setAttribute("label", tr("toolbarLabel"));
+      }
+      let canvasBtn = win.document && win.document.getElementById(TOOLBAR_CANVAS_BTN_ID);
+      if (canvasBtn) {
+        canvasBtn.setAttribute("tooltiptext", tr("canvasToolbarTooltip"));
+        canvasBtn.setAttribute("label", tr("canvasToolbarLabel"));
       }
       if (openTabID && win.Zotero_Tabs) {
         try {
           win.Zotero_Tabs.rename(openTabID, tr("pluginTitle"));
+        } catch (_e) {}
+      }
+      if (openCanvasTabID && win.Zotero_Tabs) {
+        try {
+          win.Zotero_Tabs.rename(openCanvasTabID, tr("canvasTitle"));
         } catch (_e) {}
       }
     }
@@ -340,7 +492,6 @@ async function startup({ id, version, rootURI }) {
   registerReaderToolbarButton(id);
   watchAuxiliaryWindows();
 
-  // Attach to any already-loaded main windows (e.g. when installed/enabled without restart)
   for (let win of Zotero.getMainWindows()) {
     if (win.ZoteroPane) {
       onMainWindowLoad({ window: win });
@@ -353,11 +504,7 @@ function onMainWindowLoad({ window }) {
     if (window.MozXULElement && typeof window.MozXULElement.insertFTLIfNeeded === "function") {
       window.MozXULElement.insertFTLIfNeeded("zotero-notemap.ftl");
     }
-    addToolbarButton(window);
-    if (unsubscribeLocaleBootstrap) {
-      unsubscribeLocaleBootstrap();
-      unsubscribeLocaleBootstrap = null;
-    }
+    addToolbarButtons(window);
     if (noteMapPatcher) {
       noteMapPatcher.patchWindow(window);
     }
@@ -368,11 +515,7 @@ function onMainWindowLoad({ window }) {
 
 function onMainWindowUnload({ window }) {
   try {
-    removeToolbarButton(window);
-    if (unsubscribeLocaleBootstrap) {
-      unsubscribeLocaleBootstrap();
-      unsubscribeLocaleBootstrap = null;
-    }
+    removeToolbarButtons(window);
     if (noteMapPatcher) {
       noteMapPatcher.unpatchWindow(window);
     }
@@ -390,15 +533,28 @@ function shutdown() {
       } catch (_e) {}
       openTabInstance = null;
     }
-    if (openTabID) {
-      let win = getMainWindow();
-      if (win && win.Zotero_Tabs) {
+    if (openCanvasTabInstance) {
+      try {
+        openCanvasTabInstance.destroy();
+      } catch (_e) {}
+      openCanvasTabInstance = null;
+    }
+
+    let win = getMainWindow();
+    if (win && win.Zotero_Tabs) {
+      if (openTabID) {
         try {
           win.Zotero_Tabs.close(openTabID);
         } catch (_e) {}
       }
-      openTabID = null;
+      if (openCanvasTabID) {
+        try {
+          win.Zotero_Tabs.close(openCanvasTabID);
+        } catch (_e) {}
+      }
     }
+    openTabID = null;
+    openCanvasTabID = null;
 
     for (let menuID of registeredMenuIDs) {
       try {
@@ -418,14 +574,17 @@ function shutdown() {
     if (Zotero.__noteMapOpenTagManager === openTagManagerTab) {
       delete Zotero.__noteMapOpenTagManager;
     }
+    if (Zotero.__noteMapOpenCanvasMap === openCanvasMapTab) {
+      delete Zotero.__noteMapOpenCanvasMap;
+    }
 
     if (windowListener) {
       Services.wm.removeListener(windowListener);
       windowListener = null;
     }
 
-    for (let win of Zotero.getMainWindows()) {
-      removeToolbarButton(win);
+    for (let w of Zotero.getMainWindows()) {
+      removeToolbarButtons(w);
     }
 
     if (unsubscribeLocaleBootstrap) {

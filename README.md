@@ -6,7 +6,7 @@ A collection of custom plugins for **Zotero 7 – 10** (Gecko 115 – 140).
 
 | Plugin | Version | Description / 简介 | Latest Release |
 |---|---|---|---|
-| [zotero-notemap](./zotero-notemap) | `0.1.9` | Unified controlled tag manager, collapsible dropdown-only annotation tagging, Zotero account config sync, and multi-language UI (`zh-CN` / `zh-TW` / `en-US`).<br/>统一标签管理、注释受控下拉打标（禁止自由输入）、Zotero 账号自动同步配置与多语言界面。 | [notemap-v0.1.9](https://github.com/ztwwtz/zotero-plugin/releases/tag/notemap-v0.1.9) |
+| [zotero-notemap](./zotero-notemap) | `0.2.0` | Auto-layout multi-document & annotation canvas mind-map, orthogonal comparison matrix, unified controlled tag manager, dropdown-only tagging, Zotero account sync, and multi-language UI (`zh-CN` / `zh-TW` / `en-US`).<br/>多文档注释自动画布导图、正交对比矩阵、统一标签管理、受控下拉打标、Zotero 账号同步与多语言界面。 | [notemap-v0.2.0](https://github.com/ztwwtz/zotero-plugin/releases/tag/notemap-v0.2.0) |
 
 ## Installation / 安装方法
 

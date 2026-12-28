@@ -912,6 +912,252 @@ var NoteMapStore = (function () {
       });
       return count;
     }
+
+    async toggleItemTag(itemID, tagName) {
+      let item = Zotero.Items.get(itemID);
+      if (!item || item.deleted) return false;
+      if (typeof Zotero.Items.loadDataTypes === "function") {
+        await Zotero.Items.loadDataTypes([item]);
+      }
+      if (item.hasTag(tagName)) {
+        item.removeTag(tagName);
+        await item.saveTx();
+        return false;
+      }
+      if (!this.isTagManaged(tagName)) {
+        throw new Error(tr("errTagNotManaged", { name: tagName }));
+      }
+      item.addTag(tagName);
+      await item.saveTx();
+      return true;
+    }
+
+    async getCanvasData() {
+      let libraryID = Zotero.Libraries.userLibraryID;
+      let library = Zotero.Libraries.get(libraryID);
+      await library.waitForDataLoad("item");
+
+      // 1. Load Zotero collections with hierarchical path & descendant map
+      let rawCols = [];
+      try {
+        rawCols = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
+      } catch (_e) {
+        rawCols = [];
+      }
+      let colById = new Map();
+      let childrenMap = new Map();
+      for (let c of rawCols) {
+        if (!c || c.deleted) continue;
+        colById.set(c.id, c);
+        let pid = c.parentID || 0;
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(c.id);
+      }
+
+      function buildColPath(col) {
+        let parts = [col.name];
+        let curr = col;
+        let guard = 0;
+        while (curr.parentID && colById.has(curr.parentID) && guard < 12) {
+          curr = colById.get(curr.parentID);
+          parts.unshift(curr.name);
+          guard++;
+        }
+        return parts.join(" / ");
+      }
+
+      function collectDescendants(colId) {
+        let out = [colId];
+        let kids = childrenMap.get(colId) || [];
+        for (let k of kids) {
+          out.push(...collectDescendants(k));
+        }
+        return out;
+      }
+
+      let collections = [...colById.values()]
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          pathName: buildColPath(c),
+          parentID: c.parentID || null,
+          descendantIds: collectDescendants(c.id)
+        }))
+        .sort((a, b) => a.pathName.localeCompare(b.pathName, "zh"));
+
+      // 2. Load all active annotations, notes, and their parent papers in one batch
+      let allItems = await Zotero.Items.getAll(libraryID, false, false, false);
+      let activeItems = allItems.filter((it) => it && !it.deleted);
+      let noteAndAnnItems = activeItems.filter((it) => it.isAnnotation() || it.isNote());
+
+      let parentSet = new Map();
+      for (let item of noteAndAnnItems) {
+        try {
+          if (item.isAnnotation()) {
+            let att = item.parentItem;
+            if (att) {
+              parentSet.set(att.id, att);
+              if (att.parentItem) parentSet.set(att.parentItem.id, att.parentItem);
+            }
+          } else if (item.isNote() && item.parentItem) {
+            parentSet.set(item.parentItem.id, item.parentItem);
+          }
+        } catch (_e) {}
+      }
+
+      let toLoad = [...noteAndAnnItems, ...parentSet.values()];
+      if (toLoad.length > 0 && typeof Zotero.Items.loadDataTypes === "function") {
+        await Zotero.Items.loadDataTypes(toLoad);
+      }
+
+      let papersMap = new Map();
+      let elements = [];
+
+      function ensurePaperRecord(parentItem, fallbackAttachmentID) {
+        if (!parentItem) {
+          if (!papersMap.has("__standalone__")) {
+            papersMap.set("__standalone__", {
+              id: "__standalone__",
+              rawId: null,
+              key: "",
+              isVirtual: true,
+              title: tr("standaloneNote"),
+              authors: "",
+              year: "",
+              collectionIds: [],
+              attachmentID: null
+            });
+          }
+          return papersMap.get("__standalone__");
+        }
+
+        let pid = String(parentItem.id);
+        if (!papersMap.has(pid)) {
+          let title = tr("untitledPaper");
+          let authors = "";
+          let year = "";
+          let colIds = [];
+          try {
+            title = parentItem.getField("title") || tr("untitledPaper");
+          } catch (_e) {}
+          try {
+            authors = parentItem.getField("firstCreator", !!Zotero.isWin) || "";
+          } catch (_e) {}
+          try {
+            let y = parentItem.getField("year");
+            if (y && y !== "0000") year = String(y);
+          } catch (_e) {}
+          try {
+            colIds = parentItem.getCollections() || [];
+          } catch (_e) {}
+
+          let attID = fallbackAttachmentID || null;
+          if (!attID && parentItem.isAttachment && parentItem.isAttachment()) {
+            attID = parentItem.id;
+          }
+          papersMap.set(pid, {
+            id: pid,
+            rawId: parentItem.id,
+            key: parentItem.key || "",
+            isVirtual: false,
+            title,
+            authors,
+            year,
+            collectionIds: colIds,
+            attachmentID: attID
+          });
+        } else if (fallbackAttachmentID && !papersMap.get(pid).attachmentID) {
+          papersMap.get(pid).attachmentID = fallbackAttachmentID;
+        }
+        return papersMap.get(pid);
+      }
+
+      for (let item of noteAndAnnItems) {
+        if (this.isInternalConfigNote(item)) continue;
+        let isAnn = item.isAnnotation();
+        let isNote = item.isNote();
+
+        let rawTags = [];
+        try {
+          rawTags = item.getTags() || [];
+        } catch (_e) {}
+        let tagNames = rawTags.map((tg) => tg.tag).filter(Boolean);
+
+        let attachmentID = null;
+        let parentPaper = null;
+        try {
+          if (isAnn) {
+            let att = item.parentItem;
+            if (att) {
+              attachmentID = att.id;
+              parentPaper = att.parentItem || att;
+            }
+          } else if (isNote) {
+            parentPaper = item.parentItem || null;
+          }
+        } catch (_e) {}
+
+        let paperRec = ensurePaperRecord(parentPaper, attachmentID);
+
+        let comment = "";
+        let quotedText = "";
+        let noteText = "";
+        let preview = "";
+        let pageLabel = "";
+        let annotationColor = "";
+
+        if (isAnn) {
+          try {
+            comment = stripHtml(item.annotationComment || "");
+            quotedText = (item.annotationText || "").trim();
+            pageLabel = item.annotationPageLabel || "";
+            annotationColor = item.annotationColor || "";
+            preview = comment || quotedText || `[${item.annotationType || tr("kindAnnotation")}]`;
+          } catch (_e) {
+            preview = `[${tr("kindAnnotation")}]`;
+          }
+        } else {
+          try {
+            noteText = stripHtml(item.getNote() || "");
+            preview = noteText || tr("emptyNotePreview");
+          } catch (_e) {
+            preview = `[${tr("kindNote")}]`;
+          }
+        }
+
+        elements.push({
+          id: item.id,
+          key: item.key || "",
+          kind: isAnn ? "annotation" : "note",
+          paperId: paperRec.id,
+          attachmentID: attachmentID || paperRec.attachmentID || null,
+          pageLabel,
+          pageNum: parseInt(pageLabel, 10) || 0,
+          annotationColor,
+          comment,
+          quotedText,
+          noteText,
+          preview: preview.slice(0, 180),
+          tags: tagNames
+        });
+      }
+
+      // Sort elements cleanly by paper then page number
+      elements.sort((a, b) => a.pageNum - b.pageNum || a.id - b.id);
+
+      let managedTags = this.getTags().map((tg) => ({
+        ...tg,
+        resolvedColor: this.getTagColor(tg.name)
+      }));
+
+      return {
+        groups: this.getGroups(),
+        managedTags,
+        collections,
+        papers: [...papersMap.values()],
+        elements
+      };
+    }
   }
 
   return Store;

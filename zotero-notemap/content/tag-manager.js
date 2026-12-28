@@ -1106,6 +1106,9 @@ var NoteMapTagManagerView = (function () {
     });
 
     el("btnExportImport")?.addEventListener("click", openExportImportModal);
+    el("btnOpenCanvas")?.addEventListener("click", () => {
+      if (typeof host.openCanvasMap === "function") host.openCanvasMap();
+    });
     el("btnNewTag")?.addEventListener("click", openNewTagModal);
     el("btnNewGroup")?.addEventListener("click", () => openGroupModal(null));
 
