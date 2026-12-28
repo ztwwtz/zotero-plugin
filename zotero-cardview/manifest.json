@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Zotero Card View",
+  "version": "0.1.0",
+  "description": "Switch Zotero's main library view between classic list view and a visual PDF cover card grid with lazy rendering, local disk cache, native right-click menu, and drag-to-collection support.",
+  "author": "ztwwtz",
+  "homepage_url": "https://github.com/ztwwtz/zotero-plugin",
+  "icons": {
+    "48": "content/icons/view-cards.svg",
+    "96": "content/icons/view-cards.svg"
+  },
+  "applications": {
+    "zotero": {
+      "id": "cardview@zotero.local",
+      "update_url": "https://raw.githubusercontent.com/ztwwtz/zotero-plugin/main/zotero-cardview/update.json",
+      "strict_min_version": "7.0",
+      "strict_max_version": "10.*"
+    }
+  }
+}
