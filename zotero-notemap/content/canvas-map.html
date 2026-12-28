@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Zotero NoteMap Canvas</title>
+  <title>Zotero NoteMap</title>
   <link rel="stylesheet" href="chrome://zotero-notemap/content/canvas-map.css" />
 </head>
 <body>
@@ -14,14 +14,13 @@
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <circle cx="3.2" cy="8" r="1.9" stroke="currentColor" stroke-width="1.35"/>
-              <circle cx="12.6" cy="3.6" r="1.7" stroke="currentColor" stroke-width="1.35"/>
-              <circle cx="12.6" cy="8" r="1.7" stroke="currentColor" stroke-width="1.35"/>
-              <circle cx="12.6" cy="12.4" r="1.7" stroke="currentColor" stroke-width="1.35"/>
-              <path d="M5.1 7.2 10.9 4.2M5.1 8h5.8M5.1 8.8l5.8 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+              <path d="M7.1 13.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5h7A1.5 1.5 0 0 1 12.5 4v2.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M5 5.5h5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+              <circle cx="10.5" cy="10.5" r="2.6" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M12.45 12.45 14.1 14.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
             </svg>
           </span>
-          <h1 class="brand-title" data-i18n="canvasTitle">笔记画布导图</h1>
+          <h1 class="brand-title" data-i18n="canvasTitle">检索</h1>
         </div>
 
         <select id="collectionSelect" class="ctrl-select" data-i18n-title="canvasScopeTip"></select>
@@ -30,32 +29,27 @@
           <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
-          <input id="searchInput" type="text" data-i18n-placeholder="canvasSearchPlaceholder" placeholder="搜索标签、论文、批注或高亮原文…" />
+          <input id="searchInput" type="text" data-i18n-placeholder="canvasSearchPlaceholder" placeholder="搜索 PDF 标题、标签、批注或高亮原文…" />
           <button id="btnClearSearch" type="button" class="icon-clear hidden" data-i18n-title="clearSearch">×</button>
-        </div>
-      </div>
-
-      <div class="topbar-center">
-        <div class="segmented" role="tablist">
-          <button type="button" class="seg-btn active" data-mode="tagTree" data-i18n="canvasModeTagTree">按标签导图</button>
-          <button type="button" class="seg-btn" data-mode="paperNet" data-i18n="canvasModePaperNet">按论文关系网</button>
-          <button type="button" class="seg-btn" data-mode="matrix" data-i18n="canvasModeMatrix">正交对比矩阵</button>
         </div>
       </div>
 
       <div class="topbar-right">
         <span id="statsBadge" class="stats-badge">…</span>
-        <button id="btnToggleExpandAll" type="button" class="btn secondary small" data-i18n="canvasExpandNotes">展开注释</button>
-        <button id="btnFitTop" type="button" class="btn secondary small" data-i18n="canvasFitView">适应画布</button>
+        <select id="sortSelect" class="ctrl-select sort-select" data-i18n-title="searchSortTip">
+          <option value="count" data-i18n="searchSortCount">按命中数</option>
+          <option value="title" data-i18n="searchSortTitle">按标题</option>
+          <option value="year" data-i18n="searchSortYear">按年份</option>
+        </select>
         <button id="btnResetFilters" type="button" class="btn secondary small" data-i18n="canvasReset">重置</button>
         <button id="btnRefresh" type="button" class="btn secondary small" data-i18n="btnRefresh">刷新</button>
         <button id="btnOpenTagManager" type="button" class="btn primary small" data-i18n="pluginTitle">统一标签管理</button>
       </div>
     </header>
 
-    <!-- Main 3-Pane Workspace -->
+    <!-- Main 2-Pane Workspace -->
     <div class="workspace">
-      <!-- Left Multi-Dim Filter Sidebar -->
+      <!-- Left Multi-Dim Tag Filter Sidebar -->
       <aside class="sidebar">
         <div class="sidebar-top">
           <span class="sidebar-title" data-i18n="canvasFilterTags">多维标签筛选</span>
@@ -72,70 +66,34 @@
         </div>
 
         <div id="tagFilterList" class="sidebar-scroll"></div>
-
-        <div class="sidebar-foot">
-          <div class="foot-row">
-            <span data-i18n="canvasLayoutMode">布局模式</span>
-            <strong data-i18n="canvasAutoLayout">全自动排版</strong>
-          </div>
-          <p class="foot-hint" data-i18n="canvasSidebarHint">滚轮缩放、拖拽空白平移。悬停论文或标签查看跨文档关联。</p>
-        </div>
       </aside>
 
-      <!-- Center Infinite Canvas / Matrix Container -->
+      <!-- Center Area: Compact PDF Cards Grid OR Opened PDF Detail View -->
       <main id="centerArea" class="center-area">
-        <!-- Infinite Canvas Viewport (tagTree & paperNet modes) -->
-        <div id="canvasViewport" class="canvas-viewport canvas-dots">
-          <div id="canvasStage" class="canvas-stage">
-            <svg id="edgeLayer" class="edge-layer"></svg>
-            <div id="nodeLayer" class="node-layer"></div>
-          </div>
+        <div id="activeFiltersBar" class="active-filters hidden"></div>
 
-          <div id="canvasLegend" class="canvas-legend">
-            <span class="legend-item"><span class="l-dot tag"></span><span data-i18n="canvasLegendTag">标准标签</span></span>
-            <span class="legend-item"><span class="l-dot paper"></span><span data-i18n="canvasLegendPaper">论文卡片</span></span>
-            <span class="legend-item"><span class="l-dot note"></span><span data-i18n="canvasLegendNote">注释/笔记</span></span>
-          </div>
-
-          <div id="zoomControls" class="zoom-controls">
-            <button id="btnZoomOut" type="button" class="z-btn" title="−">−</button>
-            <span id="zoomReadout" class="z-readout">100%</span>
-            <button id="btnZoomIn" type="button" class="z-btn" title="+">+</button>
-            <span class="z-sep"></span>
-            <button id="btnFitBottom" type="button" class="z-fit" data-i18n="canvasFitShort">适应</button>
-          </div>
+        <!-- View 1: Compact PDF Cards Grid -->
+        <div id="cardsScroll" class="cards-scroll">
+          <div id="cardsGrid" class="cards-grid"></div>
         </div>
 
-        <!-- Orthogonal Matrix Container (matrix mode) -->
-        <div id="matrixViewport" class="matrix-viewport hidden">
-          <div class="matrix-bar">
-            <div class="matrix-presets">
-              <button type="button" class="m-preset active" data-preset="hw_x_tech" data-i18n="canvasMatrixHwTech">硬件平台 × 技术标签</button>
-              <button type="button" class="m-preset" data-preset="paper_x_tag" data-i18n="canvasMatrixPaperTag">论文 × 标准标签</button>
-            </div>
-            <span id="matrixHint" class="matrix-hint"></span>
+        <!-- View 2: Opened PDF Detail View -->
+        <div id="detailView" class="detail-view hidden">
+          <div id="detailHeader" class="detail-header"></div>
+          <div id="detailScroll" class="detail-scroll">
+            <div id="detailList" class="detail-list"></div>
           </div>
-          <div id="matrixTableWrap" class="matrix-table-wrap"></div>
         </div>
 
         <!-- Empty State Overlay -->
         <div id="emptyState" class="empty-overlay hidden">
           <div class="empty-card">
-            <h3 data-i18n="canvasEmptyTitle">当前筛选条件下暂无注释或笔记</h3>
+            <h3 data-i18n="canvasEmptyTitle">当前筛选条件下暂无匹配内容</h3>
             <p data-i18n="canvasEmptyDesc">可以清除搜索词、切换「或 / 且」逻辑或重置标签筛选。</p>
             <button id="btnEmptyReset" type="button" class="btn primary small" data-i18n="canvasShowAll">显示全部</button>
           </div>
         </div>
       </main>
-
-      <!-- Right Detail & Controlled Tag Drawer -->
-      <aside id="detailDrawer" class="drawer hidden">
-        <div class="drawer-header">
-          <span id="drawerTitle" class="drawer-title" data-i18n="canvasDetailTitle">详情</span>
-          <button id="btnCloseDrawer" type="button" class="icon-btn" data-i18n-title="btnClose">×</button>
-        </div>
-        <div id="drawerBody" class="drawer-body"></div>
-      </aside>
     </div>
   </div>
 

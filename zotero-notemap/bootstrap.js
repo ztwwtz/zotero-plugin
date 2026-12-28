@@ -14,7 +14,7 @@ var openCanvasTabInstance = null;
 var windowListener = null;
 var pluginRootURI = "";
 var pluginIDGlobal = "notemap@zotero.local";
-var pluginVersionGlobal = "0.2.0";
+var pluginVersionGlobal = "0.3.4";
 
 const TOOLBAR_TAG_BTN_ID = "zotero-notemap-toolbar-tag-manager";
 const TOOLBAR_CANVAS_BTN_ID = "zotero-notemap-toolbar-canvas-map";
@@ -224,7 +224,7 @@ function addToolbarButtons(win) {
     canvasBtn.className = "zotero-tb-button";
     canvasBtn.setAttribute("tabindex", "-1");
     canvasBtn.setAttribute("tooltiptext", tr("canvasToolbarTooltip"));
-    canvasBtn.setAttribute("label", tr("canvasToolbarLabel"));
+    canvasBtn.setAttribute("aria-label", tr("canvasToolbarLabel"));
     canvasBtn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-canvas.svg")`;
     canvasBtn.addEventListener("command", () => {
       if (typeof Zotero.__noteMapOpenCanvasMap === "function") {
@@ -241,7 +241,7 @@ function addToolbarButtons(win) {
     tagBtn.className = "zotero-tb-button";
     tagBtn.setAttribute("tabindex", "-1");
     tagBtn.setAttribute("tooltiptext", tr("toolbarTooltip"));
-    tagBtn.setAttribute("label", tr("toolbarLabel"));
+    tagBtn.setAttribute("aria-label", tr("toolbarLabel"));
     tagBtn.style.listStyleImage = `url("${pluginRootURI}content/icons/notemap-tag.svg")`;
     tagBtn.addEventListener("command", () => {
       if (typeof Zotero.__noteMapOpenTagManager === "function") {
@@ -468,12 +468,12 @@ async function startup({ id, version, rootURI }) {
       let tagBtn = win.document && win.document.getElementById(TOOLBAR_TAG_BTN_ID);
       if (tagBtn) {
         tagBtn.setAttribute("tooltiptext", tr("toolbarTooltip"));
-        tagBtn.setAttribute("label", tr("toolbarLabel"));
+        tagBtn.setAttribute("aria-label", tr("toolbarLabel"));
       }
       let canvasBtn = win.document && win.document.getElementById(TOOLBAR_CANVAS_BTN_ID);
       if (canvasBtn) {
         canvasBtn.setAttribute("tooltiptext", tr("canvasToolbarTooltip"));
-        canvasBtn.setAttribute("label", tr("canvasToolbarLabel"));
+        canvasBtn.setAttribute("aria-label", tr("canvasToolbarLabel"));
       }
       if (openTabID && win.Zotero_Tabs) {
         try {

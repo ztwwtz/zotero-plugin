@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Zotero NoteMap",
-  "version": "0.2.0",
-  "description": "Auto-layout multi-document & annotation canvas mind-map, orthogonal comparison matrix, unified controlled tag manager, dropdown-only tagging, Zotero account sync, and multi-language UI.",
+  "version": "0.3.4",
+  "description": "Fast PDF card search & multi-tag retrieval, unified controlled tag manager, dropdown-only tagging, Zotero account sync, and multi-language UI.",
   "author": "ztwwtz",
   "homepage_url": "https://github.com/ztwwtz/zotero-plugin",
   "icons": {
