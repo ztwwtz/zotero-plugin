@@ -1,0 +1,5 @@
+notemap-menu-open-tag-manager =
+    .label = 统一标签管理 (NoteMap)
+notemap-toolbar-open-tag-manager =
+    .tooltiptext = 打开统一标签管理 (NoteMap)
+notemap-tab-title-tag-manager = 统一标签管理

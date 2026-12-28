@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Zotero NoteMap",
+  "version": "0.1.8",
+  "description": "Unified controlled tag manager, dropdown-only annotation tagging, Zotero account config sync, and multi-language UI (zh-CN / zh-TW / en-US).",
+  "author": "ztwwtz",
+  "homepage_url": "https://github.com/ztwwtz/zotero-plugin",
+  "icons": {
+    "48": "content/icons/notemap-tag.svg",
+    "96": "content/icons/notemap-tag.svg"
+  },
+  "applications": {
+    "zotero": {
+      "id": "notemap@zotero.local",
+      "update_url": "https://raw.githubusercontent.com/ztwwtz/zotero-plugin/main/zotero-notemap/update.json",
+      "strict_min_version": "7.0",
+      "strict_max_version": "10.*"
+    }
+  }
+}
