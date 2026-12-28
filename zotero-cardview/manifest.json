@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Card View",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Switch Zotero's main library view between classic list view and a visual PDF cover card grid with lazy rendering, local disk cache, native right-click menu, and drag-to-collection support.",
   "author": "ztwwtz",
   "homepage_url": "https://github.com/ztwwtz/zotero-plugin",

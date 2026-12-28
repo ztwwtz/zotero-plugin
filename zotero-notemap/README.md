@@ -2,6 +2,12 @@
 
 A Zotero 7–10 plugin providing **PDF Card Search with real page-1 covers**, **multi-tag OR/AND retrieval**, **Unified Controlled Tag Manager**, **dropdown-only annotation tagging**, **cross-device Zotero account config sync**, and **multi-language UI** (`简体中文` / `繁體中文` / `English`).
 
+## Preview / 界面预览
+
+![PDF Card Search](../docs/images/notemap-search.png)
+
+![PDF Annotation Detail View](../docs/images/notemap-detail.png)
+
 ## Features / 功能特性
 
 - **PDF Card Search / 检索**：

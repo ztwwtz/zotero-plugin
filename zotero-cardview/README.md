@@ -2,6 +2,10 @@
 
 A standalone **Zotero 7 – 10** plugin that transforms Zotero's main library items pane into a clean **PDF cover card grid**, with 1-click toggling back to classic list view.
 
+## Preview / 界面预览
+
+![Zotero Card View](../docs/images/cardview-library.png)
+
 ## Features / 功能特性
 
 - **1-Click List / Card Toggle / 一键切换**：Toolbar button & `View` (`视图`) menu shortcut to switch between classic list view and card grid anytime (remembers your preference).

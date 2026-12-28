@@ -4,7 +4,7 @@
 var chromeHandle = null;
 var pluginRootURI = "";
 var pluginIDGlobal = "cardview@zotero.local";
-var pluginVersionGlobal = "0.1.0";
+var pluginVersionGlobal = "0.1.1";
 var cachedCssText = "";
 var registeredMenuIDs = [];
 var windowControllers = new WeakMap();
