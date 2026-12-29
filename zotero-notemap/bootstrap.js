@@ -1,11 +1,14 @@
-/* global Zotero, Services, ChromeUtils, Components, NoteMapI18n, NoteMapStore, NoteMapTagsBoxPatcher, NoteMapTagManagerView, NoteMapCanvasView */
+/* global Zotero, Services, ChromeUtils, Components, NoteMapI18n, NoteMapStore, NoteMapTagsBoxPatcher, NoteMapReaderTagSelectorPatcher, NoteMapTagManagerView, NoteMapCanvasView */
 "use strict";
 
 var chromeHandle;
 var noteMapStore;
 var noteMapPatcher;
+var noteMapReaderSelectorPatcher;
 var registeredMenuIDs = [];
 var readerToolbarHandler = null;
+var readerSidebarHeaderHandler = null;
+var readerTabNotifierID = null;
 var unsubscribeLocaleBootstrap = null;
 var openTabID = null;
 var openTabInstance = null;
@@ -333,6 +336,9 @@ function registerReaderToolbarButton(pluginID) {
   }
   readerToolbarHandler = (event) => {
     let { doc, append } = event;
+    if (noteMapReaderSelectorPatcher && doc) {
+      noteMapReaderSelectorPatcher.attachDocument(doc);
+    }
     if (doc.getElementById("zotero-notemap-reader-tag-btn")) return;
     let btn = doc.createElement("button");
     btn.id = "zotero-notemap-reader-tag-btn";
@@ -375,6 +381,27 @@ function registerReaderToolbarButton(pluginID) {
     append(btn);
   };
   Zotero.Reader.registerEventListener("renderToolbar", readerToolbarHandler, pluginID);
+
+  readerSidebarHeaderHandler = (event) => {
+    if (noteMapReaderSelectorPatcher && event && event.doc) {
+      noteMapReaderSelectorPatcher.attachDocument(event.doc);
+    }
+  };
+  Zotero.Reader.registerEventListener("renderSidebarAnnotationHeader", readerSidebarHeaderHandler, pluginID);
+
+  if (Zotero.Notifier && !readerTabNotifierID) {
+    readerTabNotifierID = Zotero.Notifier.registerObserver(
+      {
+        notify: (event, type) => {
+          if (type === "tab" && (event === "select" || event === "add") && noteMapReaderSelectorPatcher) {
+            noteMapReaderSelectorPatcher.attachExistingReaders();
+          }
+        }
+      },
+      ["tab"],
+      "zotero-notemap-reader-selector"
+    );
+  }
 }
 
 function removeReaderToolbarButtons() {
@@ -449,6 +476,7 @@ async function startup({ id, version, rootURI }) {
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/i18n.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/store.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tagsBoxPatcher.js", { ignoreCache: true });
+  Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/readerTagSelectorPatcher.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tag-manager.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/canvas-map.js", { ignoreCache: true });
 
@@ -456,11 +484,14 @@ async function startup({ id, version, rootURI }) {
   Zotero.__noteMapOpenTagManager = openTagManagerTab;
   Zotero.__noteMapOpenCanvasMap = openCanvasMapTab;
 
-  noteMapPatcher = new NoteMapTagsBoxPatcher(noteMapStore, () => {
+  const openManagerSafe = () => {
     if (typeof Zotero.__noteMapOpenTagManager === "function") {
       Zotero.__noteMapOpenTagManager();
     }
-  });
+  };
+
+  noteMapPatcher = new NoteMapTagsBoxPatcher(noteMapStore, openManagerSafe);
+  noteMapReaderSelectorPatcher = new NoteMapReaderTagSelectorPatcher(noteMapStore, openManagerSafe);
   noteMapStore.initSync().catch((e) => Zotero.logError(e));
 
   unsubscribeLocaleBootstrap = NoteMapI18n.subscribe(() => {
@@ -490,6 +521,9 @@ async function startup({ id, version, rootURI }) {
 
   registerMenus(id);
   registerReaderToolbarButton(id);
+  if (noteMapReaderSelectorPatcher) {
+    noteMapReaderSelectorPatcher.attachExistingReaders();
+  }
   watchAuxiliaryWindows();
 
   for (let win of Zotero.getMainWindows()) {
@@ -569,6 +603,18 @@ function shutdown() {
       } catch (_e) {}
     }
     readerToolbarHandler = null;
+    if (readerSidebarHeaderHandler && Zotero.Reader && typeof Zotero.Reader.unregisterEventListener === "function") {
+      try {
+        Zotero.Reader.unregisterEventListener("renderSidebarAnnotationHeader", readerSidebarHeaderHandler);
+      } catch (_e) {}
+    }
+    readerSidebarHeaderHandler = null;
+    if (readerTabNotifierID && Zotero.Notifier) {
+      try {
+        Zotero.Notifier.unregisterObserver(readerTabNotifierID);
+      } catch (_e) {}
+      readerTabNotifierID = null;
+    }
     removeReaderToolbarButtons();
 
     if (Zotero.__noteMapOpenTagManager === openTagManagerTab) {
@@ -590,6 +636,10 @@ function shutdown() {
     if (unsubscribeLocaleBootstrap) {
       unsubscribeLocaleBootstrap();
       unsubscribeLocaleBootstrap = null;
+    }
+    if (noteMapReaderSelectorPatcher) {
+      noteMapReaderSelectorPatcher.destroy();
+      noteMapReaderSelectorPatcher = null;
     }
     if (noteMapPatcher) {
       noteMapPatcher.destroy();

@@ -97,6 +97,25 @@
 
 .btn.primary:hover { opacity: 0.92; }
 
+.btn.icon-btn {
+  padding: 4px 7px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.btn.icon-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.settings-drawer {
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
 .body {
   flex: 1;
   overflow-y: auto;

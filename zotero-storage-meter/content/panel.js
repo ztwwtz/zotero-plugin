@@ -33,6 +33,8 @@ var StorageMeterPanel = (function () {
     return `${hh}:${mm}:${ss}`;
   }
 
+  let settingsDrawerOpen = false;
+
   function renderIntoShadow(shadow, cssText, data, actions) {
     let t = StorageMeterI18n.t;
     let fmt = StorageMeterCalculator.formatBytes;
@@ -123,6 +125,7 @@ var StorageMeterPanel = (function () {
         <div class="header-actions">
           <button id="smRefresh" type="button" class="btn">${escapeHtml(t("btnRefresh"))}</button>
           <button id="smOpenWeb" type="button" class="btn primary">${escapeHtml(t("btnOpenWeb"))}</button>
+          <button id="smToggleSettings" type="button" class="btn icon-btn ${settingsDrawerOpen ? "is-active" : ""}" title="${escapeHtml(t("btnSettingsTip"))}">⚙</button>
         </div>
       </div>
 
@@ -148,9 +151,7 @@ var StorageMeterPanel = (function () {
           }
         </div>
 
-        ${alertsHtml}
-
-        <div>
+        <div id="smSettingsDrawer" class="settings-drawer ${settingsDrawerOpen ? "" : "hidden"}">
           <div class="section-title-row">
             <span class="section-title">${escapeHtml(t("planSection"))}</span>
             ${planAutoDetected ? `<span class="auto-badge">${escapeHtml(t("planAutoBadge"))}</span>` : ""}
@@ -175,6 +176,8 @@ var StorageMeterPanel = (function () {
             </div>
           </div>
         </div>
+
+        ${alertsHtml}
 
         <div>
           <div class="section-title">${escapeHtml(t("breakdownTitle"))}</div>
@@ -219,12 +222,21 @@ var StorageMeterPanel = (function () {
       if (actions.onOpenWeb) actions.onOpenWeb();
     });
 
+    shadow.getElementById("smToggleSettings")?.addEventListener("click", () => {
+      settingsDrawerOpen = !settingsDrawerOpen;
+      let drawer = shadow.getElementById("smSettingsDrawer");
+      let btn = shadow.getElementById("smToggleSettings");
+      if (drawer) drawer.classList.toggle("hidden", !settingsDrawerOpen);
+      if (btn) btn.classList.toggle("is-active", settingsDrawerOpen);
+    });
+
     let selectedPlan = settings.plan;
     let customRow = shadow.getElementById("smCustomRow");
     let customInput = shadow.getElementById("smCustomMB");
     let offsetInput = shadow.getElementById("smOffsetMB");
 
-    const applyCurrentSettings = () => {
+    const applyCurrentSettings = (collapseAfter = true) => {
+      if (collapseAfter) settingsDrawerOpen = false;
       if (actions.onSaveSettings) {
         actions.onSaveSettings({
           plan: selectedPlan,
@@ -242,15 +254,15 @@ var StorageMeterPanel = (function () {
         }
         if (customRow) customRow.classList.toggle("hidden", selectedPlan !== "custom");
         if (selectedPlan !== "custom") {
-          applyCurrentSettings();
+          applyCurrentSettings(true);
         } else if (customInput) {
           customInput.focus();
         }
       });
     }
 
-    shadow.getElementById("smApplyCustom")?.addEventListener("click", applyCurrentSettings);
-    shadow.getElementById("smApplySettings")?.addEventListener("click", applyCurrentSettings);
+    shadow.getElementById("smApplyCustom")?.addEventListener("click", () => applyCurrentSettings(true));
+    shadow.getElementById("smApplySettings")?.addEventListener("click", () => applyCurrentSettings(true));
 
     for (let itemEl of shadow.querySelectorAll("[data-locate-id]")) {
       itemEl.addEventListener("click", () => {

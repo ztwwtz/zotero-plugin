@@ -229,7 +229,14 @@ var NoteMapI18n = (function () {
       canvasCommentLabel: "我的批注",
       canvasQuoteLabel: "PDF 原文高亮",
       canvasNoteBodyLabel: "笔记正文",
-      canvasTagManageLabel: "标签管理（受控下拉，实时生效）"
+      canvasTagManageLabel: "标签管理（受控下拉，实时生效）",
+      readerFilterTitle: "标签筛选",
+      readerFilterSelectedCount: "已选 {selected} / {total}",
+      readerFilterClear: "清除",
+      readerFilterClearTip: "清除当前所有标签筛选",
+      readerFilterExpandTip: "展开分组标签筛选",
+      readerFilterCollapseTip: "收起标签筛选区",
+      readerFilterOtherGroup: "其他标签"
     },
 
     "zh-TW": {
@@ -453,7 +460,14 @@ var NoteMapI18n = (function () {
       canvasCommentLabel: "我的批註",
       canvasQuoteLabel: "PDF 原文高亮",
       canvasNoteBodyLabel: "筆記正文",
-      canvasTagManageLabel: "標籤管理（受控下拉，即時生效）"
+      canvasTagManageLabel: "標籤管理（受控下拉，即時生效）",
+      readerFilterTitle: "標籤篩選",
+      readerFilterSelectedCount: "已選 {selected} / {total}",
+      readerFilterClear: "清除",
+      readerFilterClearTip: "清除目前所有標籤篩選",
+      readerFilterExpandTip: "展開分組標籤篩選",
+      readerFilterCollapseTip: "收合標籤篩選區",
+      readerFilterOtherGroup: "其他標籤"
     },
 
     "en-US": {
@@ -677,7 +691,14 @@ var NoteMapI18n = (function () {
       canvasCommentLabel: "Comment",
       canvasQuoteLabel: "PDF Highlight",
       canvasNoteBodyLabel: "Note Content",
-      canvasTagManageLabel: "Tags (controlled dropdown, live update)"
+      canvasTagManageLabel: "Tags (controlled dropdown, live update)",
+      readerFilterTitle: "Filter Tags",
+      readerFilterSelectedCount: "{selected} / {total}",
+      readerFilterClear: "Clear",
+      readerFilterClearTip: "Clear all active tag filters",
+      readerFilterExpandTip: "Expand grouped tag filter",
+      readerFilterCollapseTip: "Collapse tag filter",
+      readerFilterOtherGroup: "Other Tags"
     }
   };
 

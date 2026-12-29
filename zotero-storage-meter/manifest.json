@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Storage Meter",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Always-visible remaining Zotero storage space indicator next to the sync button, with breakdown by file type, Trash usage alert, Top 15 largest attachments, and plan quota settings.",
   "author": "ztwwtz",
   "homepage_url": "https://github.com/ztwwtz/zotero-plugin",
