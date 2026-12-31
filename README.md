@@ -13,6 +13,12 @@ A collection of custom plugins for **Zotero 7 – 10** (Gecko 115 – 140).
 
 ## Preview / 界面预览
 
+### Zotero AI Agent — 右侧独立 AI 助手（Antigravity / 划词提问 / 本地 MD 记忆）
+![Zotero AI Agent](./docs/images/agent-sidebar.png)
+
+### Zotero Storage Meter — 右上角常驻订阅空间监控
+![Zotero Storage Meter](./docs/images/storage-meter.png)
+
 ### Zotero Card View — 主界面 PDF 封面卡片视图
 ![Zotero Card View](./docs/images/cardview-library.png)
 
