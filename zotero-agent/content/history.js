@@ -34,6 +34,24 @@ var ZoteroAgentHistory = (function () {
         role: m.role,
         content: String(m.content || ""),
         reasoning: m.reasoning ? String(m.reasoning) : "",
+        toolSteps: Array.isArray(m.toolSteps)
+          ? m.toolSteps.map((s) => ({ id: s.id || "", name: s.name || "", label: String(s.label || ""), status: "done" }))
+          : [],
+        usage: m.usage && m.usage.hasUsage
+          ? {
+              inputTokens: Number(m.usage.inputTokens) || 0,
+              outputTokens: Number(m.usage.outputTokens) || 0,
+              reasoningTokens: Number(m.usage.reasoningTokens) || 0,
+              cachedTokens: Number(m.usage.cachedTokens) || 0,
+              totalTokens: Number(m.usage.totalTokens) || 0,
+              lastContextTokens: Number(m.usage.lastContextTokens) || 0,
+              estimated: !!m.usage.estimated,
+              hasUsage: true
+            }
+          : null,
+        isSummary: !!m.isSummary,
+        compactedCount: Number(m.compactedCount) || 0,
+        isContextBreak: !!m.isContextBreak,
         isError: !!m.isError
       }));
   }

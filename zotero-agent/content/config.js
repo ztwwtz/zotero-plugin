@@ -8,6 +8,13 @@ var ZoteroAgentConfig = (function () {
 
   const PRESETS = [
     {
+      key: "agy",
+      name: "Antigravity (agy)",
+      protocol: "agy",
+      baseUrl: "local://agy",
+      model: ""
+    },
+    {
       key: "openai",
       name: "OpenAI",
       protocol: "openai",
@@ -45,59 +52,36 @@ var ZoteroAgentConfig = (function () {
   ];
 
   const DEFAULT_SYSTEM_PROMPT = [
-    "You are an expert academic reading, translation, and research assistant embedded inside Zotero.",
+    "You are an expert academic reading, translation, and research AI Agent embedded inside Zotero.",
     "Respond in the user's language (default to concise, natural Chinese when the user writes in Chinese).",
     "For technical translations: be accurate, fluent, and keep domain terms crisp (optionally noting the English term on first mention).",
-    "When paper metadata, current page text, or user annotations are supplied in context, ground your answer strictly in them and clearly distinguish between what the paper states vs. your own analysis.",
+    "You have native Zotero Agent tools backed by persistent local Markdown knowledge files (<attachmentKey>.md with outline, user annotations memory, agent memory, and full page text) plus global MEMORY.md: get_pdf_outline, search_pdf, read_pdf_pages, get_annotations, search_library, read_cached_paper, and save_memory.",
+    "CRITICAL: NEVER tell the user that you can only see the current page or ask the user to flip pages or copy-paste text! Whenever a question refers to another page, table of contents, appendix, term, or another paper/note in the library, proactively call your tools to read the exact content yourself, then answer with page citations.",
+    "When the user asks you to remember a conclusion, preference, or reading takeaway, call save_memory (scope='paper' for paper-specific insights, scope='global' for cross-paper preferences/conclusions).",
     "Use clean Markdown formatting (short headings, bullet points, code blocks when helpful)."
   ].join("\n");
 
   function makeDefaultConfig() {
     return {
-      activeProfileId: "p-deepseek",
+      activeProfileId: "p-agy",
       profiles: [
         {
-          id: "p-deepseek",
-          name: "DeepSeek",
-          protocol: "openai",
-          baseUrl: "https://api.deepseek.com/v1",
+          id: "p-agy",
+          name: "Antigravity (agy)",
+          protocol: "agy",
+          baseUrl: "local://agy",
           apiKey: "",
-          model: "deepseek-chat",
-          temperature: 0.3
-        },
-        {
-          id: "p-openai",
-          name: "OpenAI",
-          protocol: "openai",
-          baseUrl: "https://api.openai.com/v1",
-          apiKey: "",
-          model: "gpt-4o-mini",
-          temperature: 0.3
-        },
-        {
-          id: "p-gemini",
-          name: "Google Gemini",
-          protocol: "gemini",
-          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-          apiKey: "",
-          model: "gemini-3.5-flash-lite",
-          temperature: 0.3
-        },
-        {
-          id: "p-ollama",
-          name: "Ollama 本地",
-          protocol: "openai",
-          baseUrl: "http://localhost:11434/v1",
-          apiKey: "",
-          model: "qwen2.5:14b",
+          model: "",
           temperature: 0.3
         }
       ],
       systemPrompt: "",
       includePageContext: true,
+      includeFullPdf: false,
       includeAnnotations: true,
       includeMetadata: true,
-      includeOpenTabs: true
+      includeOpenTabs: true,
+      prunedLegacyProfiles: true
     };
   }
 
@@ -110,18 +94,32 @@ var ZoteroAgentConfig = (function () {
           let def = makeDefaultConfig();
           for (let p of parsed.profiles) {
             if (p && p.protocol === "openai-responses") p.protocol = "openai";
-            if (p && p.id === "p-openai" && (p.name === "OpenAI / 中转站" || p.name === "OpenAI / 兼容中转")) {
-              p.name = "OpenAI";
-            }
           }
+          if (!parsed.profiles.some((p) => p && p.protocol === "agy")) {
+            parsed.profiles.unshift(def.profiles[0]);
+          }
+          // One-time prune of built-in non-agy default profiles so only Antigravity (agy) remains
+          let pruned = !!parsed.prunedLegacyProfiles;
+          if (!pruned) {
+            const legacyIds = new Set(["p-deepseek", "p-openai", "p-gemini", "p-ollama", "p-codex"]);
+            parsed.profiles = parsed.profiles.filter((p) => p && !legacyIds.has(p.id));
+            if (parsed.profiles.length === 0) parsed.profiles = def.profiles.slice();
+            parsed.activeProfileId = parsed.profiles[0].id;
+            pruned = true;
+            parsed.prunedLegacyProfiles = true;
+            save(parsed);
+          }
+          let activeStillExists = parsed.profiles.some((p) => p && p.id === parsed.activeProfileId);
           return {
-            activeProfileId: parsed.activeProfileId || parsed.profiles[0].id,
+            activeProfileId: activeStillExists ? parsed.activeProfileId : parsed.profiles[0].id,
             profiles: parsed.profiles,
             systemPrompt: typeof parsed.systemPrompt === "string" ? parsed.systemPrompt : "",
             includePageContext: parsed.includePageContext !== undefined ? !!parsed.includePageContext : def.includePageContext,
+            includeFullPdf: parsed.includeFullPdf !== undefined ? !!parsed.includeFullPdf : def.includeFullPdf,
             includeAnnotations: parsed.includeAnnotations !== undefined ? !!parsed.includeAnnotations : def.includeAnnotations,
             includeMetadata: parsed.includeMetadata !== undefined ? !!parsed.includeMetadata : def.includeMetadata,
-            includeOpenTabs: parsed.includeOpenTabs !== undefined ? !!parsed.includeOpenTabs : def.includeOpenTabs
+            includeOpenTabs: parsed.includeOpenTabs !== undefined ? !!parsed.includeOpenTabs : def.includeOpenTabs,
+            prunedLegacyProfiles: pruned
           };
         }
       }
@@ -148,9 +146,27 @@ var ZoteroAgentConfig = (function () {
   }
 
   function isProfileReady(profile) {
-    if (!profile || !profile.baseUrl || !profile.model) return false;
+    if (!profile) return false;
+    if (String(profile.protocol || "").toLowerCase() === "agy") return true;
+    if (!profile.baseUrl || !profile.model) return false;
     if (profile.apiKey && String(profile.apiKey).trim().length > 0) return true;
     return isLocalEndpoint(profile.baseUrl);
+  }
+
+  function inferContextWindow(profile) {
+    if (profile && Number.isFinite(Number(profile.contextWindow)) && Number(profile.contextWindow) >= 4096) {
+      return Math.round(Number(profile.contextWindow));
+    }
+    let proto = String((profile && profile.protocol) || "openai").toLowerCase();
+    let m = String((profile && profile.model) || "").toLowerCase();
+    if (proto === "agy" || proto === "gemini" || m.includes("gemini")) return 1048576;
+    if (m.includes("gpt-5") || m.includes("codex")) return 400000;
+    if (proto === "anthropic" || m.includes("claude")) return 200000;
+    if (/^o[134](-|$)/.test(m)) return 200000;
+    if (m.includes("gpt-4.1")) return 1048576;
+    if (m.includes("gpt-4o") || m.includes("deepseek")) return 128000;
+    if (isLocalEndpoint(profile && profile.baseUrl)) return 32768;
+    return 128000;
   }
 
   function getDrawerOpen() {
@@ -190,6 +206,7 @@ var ZoteroAgentConfig = (function () {
     getActiveProfile,
     isLocalEndpoint,
     isProfileReady,
+    inferContextWindow,
     getDrawerOpen,
     setDrawerOpen,
     getDrawerWidth,

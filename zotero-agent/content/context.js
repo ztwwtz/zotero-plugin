@@ -294,12 +294,23 @@ var ZoteroAgentContext = (function () {
 
     let annotations = attachment ? await loadAnnotationsForAttachment(attachment) : [];
     let openTabs = await collectOpenReaderTabs(win, reader);
+    let globalMemory = "";
+    let paperMemory = "";
+    try {
+      if (typeof ZoteroAgentMdCache !== "undefined") {
+        globalMemory = await ZoteroAgentMdCache.readGlobalMemory();
+        if (attachment && attachment.key) {
+          paperMemory = await ZoteroAgentMdCache.getPaperAgentMemoryFast(attachment.key);
+        }
+      }
+    } catch (_e) {}
 
     return {
       docKey,
       hasReader: !!reader,
       itemID: primary ? primary.id : null,
       attachmentID: attachment ? attachment.id : null,
+      attachmentKey: attachment ? attachment.key : "",
       title,
       creators,
       year,
@@ -309,18 +320,29 @@ var ZoteroAgentContext = (function () {
       pagesCount,
       pageText,
       annotations,
-      openTabs
+      openTabs,
+      globalMemory,
+      paperMemory
     };
   }
 
   function buildSystemPromptWithContext(baseSystemPrompt, ctx, options) {
     let sections = [baseSystemPrompt];
     let hasOpenTabs = !!(ctx && Array.isArray(ctx.openTabs) && ctx.openTabs.length > 0);
-    if (!ctx || (!ctx.title && !ctx.pageText && (!ctx.annotations || ctx.annotations.length === 0) && !hasOpenTabs)) {
+    let hasMemory = !!(ctx && (ctx.globalMemory || ctx.paperMemory));
+    if (!ctx || (!ctx.title && !ctx.pageText && (!ctx.annotations || ctx.annotations.length === 0) && !hasOpenTabs && !hasMemory)) {
       return sections.join("\n\n");
     }
 
     let contextBlocks = [];
+
+    if (ctx.globalMemory) {
+      contextBlocks.push("[Global Agent Memory (MEMORY.md)]\n" + ctx.globalMemory.slice(0, 3000));
+    }
+
+    if (ctx.paperMemory) {
+      contextBlocks.push("[Saved Agent Memory for Current Paper]\n" + ctx.paperMemory.slice(0, 3000));
+    }
 
     if (options.includeOpenTabs && hasOpenTabs) {
       let tabLines = [];
@@ -349,7 +371,11 @@ var ZoteroAgentContext = (function () {
       contextBlocks.push("[Paper Metadata]\n" + meta.join("\n"));
     }
 
-    if (options.includePageContext && (ctx.pageNumber || ctx.pageText)) {
+    if (options.includeFullPdf && ctx.fullPdfText) {
+      contextBlocks.push(
+        `[Full PDF Text (${ctx.pagesCount || "?"} pages)]\n` + ctx.fullPdfText
+      );
+    } else if (options.includePageContext && (ctx.pageNumber || ctx.pageText)) {
       let pageHeader = ctx.pageNumber
         ? `[Current PDF Reader Page: Page ${ctx.pageNumber}${ctx.pagesCount ? " of " + ctx.pagesCount : ""}]`
         : "[Current PDF Reader Page]";
@@ -386,6 +412,10 @@ var ZoteroAgentContext = (function () {
   }
 
   return {
+    getActiveReader,
+    getPDFViewFromReader,
+    extractPageText,
+    loadAnnotationsForAttachment,
     getActiveContext,
     buildSystemPromptWithContext
   };

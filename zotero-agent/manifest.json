@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero AI Agent",
-  "version": "0.1.6",
+  "version": "0.3.6",
   "description": "Independent right-side AI Agent chat sidebar for Zotero 7-10 with multi-provider streaming (OpenAI-compatible / Gemini / Claude / Ollama), 1-click PDF text selection translate & explain, and live current-page & annotation context.",
   "author": "ztwwtz",
   "homepage_url": "https://github.com/ztwwtz/zotero-plugin",

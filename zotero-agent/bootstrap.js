@@ -1,4 +1,4 @@
-/* global Zotero, Services, ChromeUtils, Components, ZoteroAgentI18n, ZoteroAgentConfig, ZoteroAgentPanel */
+/* global Zotero, Services, ChromeUtils, Components, ZoteroAgentI18n, ZoteroAgentConfig, ZoteroAgentContext, ZoteroAgentPanel */
 "use strict";
 
 var chromeHandle = null;
@@ -8,8 +8,11 @@ var panelCssText = "";
 var windowControllers = new Map(); // win -> { drawer, splitter, controller, keyHandler, resizeCleanup }
 var readerToolbarHandler = null;
 var readerSelectionHandler = null;
+var readerViewMenuHandler = null;
+var readerAnnMenuHandler = null;
 var notifierID = null;
 var ctxDebounceTimer = null;
+var lastSelectionCache = { text: "", ts: 0 };
 
 const STYLE_ID = "zotero-agent-host-style";
 const TABBAR_BTN_ID = "zotero-agent-tabbar-btn";
@@ -143,6 +146,67 @@ async function handleSelectionAction(action, text) {
     setDrawerVisible(win, true);
   }
   await rec.controller.handleSelectionAction(action, text);
+}
+
+function focusAgentInput() {
+  let win = Zotero.getMainWindow && Zotero.getMainWindow();
+  if (!win) return;
+  let rec = windowControllers.get(win);
+  if (!rec) return;
+  if (!rec.isOpen) {
+    setDrawerVisible(win, true);
+  }
+  rec.controller.focusInput();
+}
+
+function getSelectedTextFromReader(reader) {
+  try {
+    let pdfView = typeof ZoteroAgentContext !== "undefined" ? ZoteroAgentContext.getPDFViewFromReader(reader) : null;
+    if (pdfView && pdfView.doc && pdfView.doc.defaultView) {
+      let s = String(pdfView.doc.defaultView.getSelection() || "").trim();
+      if (s) return s;
+    }
+    if (reader && reader._iframeWindow) {
+      let s2 = String(reader._iframeWindow.getSelection() || "").trim();
+      if (s2) return s2;
+      let iframes = reader._iframeWindow.document ? [...reader._iframeWindow.document.querySelectorAll("iframe")] : [];
+      for (let f of iframes) {
+        try {
+          let s3 = String((f.contentWindow && f.contentWindow.getSelection()) || "").trim();
+          if (s3) return s3;
+        } catch (_e) {}
+      }
+    }
+  } catch (_e) {}
+  return "";
+}
+
+async function getAnnotationsTextFromReader(reader, ids) {
+  if (!reader || !Array.isArray(ids) || ids.length === 0) return "";
+  let chunks = [];
+  try {
+    let libID = Zotero.Libraries.userLibraryID;
+    if (reader.itemID) {
+      let att = await Zotero.Items.getAsync(reader.itemID);
+      if (att && att.libraryID) libID = att.libraryID;
+    }
+    for (let key of ids.slice(0, 5)) {
+      let ann = await Zotero.Items.getByLibraryAndKeyAsync(libID, key);
+      if (!ann) continue;
+      if (typeof Zotero.Items.loadDataTypes === "function") {
+        await Zotero.Items.loadDataTypes([ann]);
+      }
+      let parts = [];
+      let txt = String(ann.annotationText || "").trim();
+      let cmt = String(ann.annotationComment || "").trim();
+      if (txt) parts.push(txt);
+      if (cmt) parts.push(`[批注] ${cmt}`);
+      if (parts.length) chunks.push(parts.join("\n"));
+    }
+  } catch (e) {
+    Zotero.logError(e);
+  }
+  return chunks.join("\n\n").trim();
 }
 
 function injectWindowUI(win) {
@@ -330,6 +394,7 @@ function registerReaderHooks(pluginID) {
     let { doc, params, append } = event;
     let selectedText = params && params.annotation && params.annotation.text ? String(params.annotation.text).trim() : "";
     if (!selectedText || !doc) return;
+    lastSelectionCache = { text: selectedText, ts: Date.now() };
 
     let wrap = doc.createElement("div");
     wrap.style.cssText =
@@ -363,6 +428,81 @@ function registerReaderHooks(pluginID) {
     append(wrap);
   };
   Zotero.Reader.registerEventListener("renderTextSelectionPopup", readerSelectionHandler, pluginID);
+
+  // 3. Add right-click context menu items on PDF page (selection or page)
+  readerViewMenuHandler = (event) => {
+    let { reader, append } = event;
+    let t = ZoteroAgentI18n.t;
+    let selectedText = getSelectedTextFromReader(reader);
+    if (!selectedText && reader && reader._internalReader && reader._internalReader.canCopy && Date.now() - lastSelectionCache.ts < 30000) {
+      selectedText = lastSelectionCache.text;
+    }
+    if (selectedText) {
+      append({
+        label: t("ctxMenuAskSelection"),
+        onCommand: () => {
+          if (typeof Zotero.__zoteroAgentSelectionAction === "function") {
+            Zotero.__zoteroAgentSelectionAction("ask", selectedText);
+          }
+        }
+      });
+      append({
+        label: t("ctxMenuTranslateSelection"),
+        onCommand: () => {
+          if (typeof Zotero.__zoteroAgentSelectionAction === "function") {
+            Zotero.__zoteroAgentSelectionAction("translate", selectedText);
+          }
+        }
+      });
+      append({
+        label: t("ctxMenuExplainSelection"),
+        onCommand: () => {
+          if (typeof Zotero.__zoteroAgentSelectionAction === "function") {
+            Zotero.__zoteroAgentSelectionAction("explain", selectedText);
+          }
+        }
+      });
+    } else {
+      append({
+        label: t("ctxMenuAskPage"),
+        onCommand: () => {
+          if (typeof Zotero.__zoteroAgentFocusInput === "function") {
+            Zotero.__zoteroAgentFocusInput();
+          }
+        }
+      });
+    }
+  };
+  Zotero.Reader.registerEventListener("createViewContextMenu", readerViewMenuHandler, pluginID);
+
+  // 4. Add right-click context menu items on annotations (in PDF or left sidebar)
+  readerAnnMenuHandler = (event) => {
+    let { reader, params, append } = event;
+    let ids = (params && params.ids) || [];
+    if (ids.length === 0) return;
+    let t = ZoteroAgentI18n.t;
+    append({
+      label: t("ctxMenuAskAnnotation"),
+      onCommand: async () => {
+        let text = await getAnnotationsTextFromReader(reader, ids);
+        if (text && typeof Zotero.__zoteroAgentSelectionAction === "function") {
+          Zotero.__zoteroAgentSelectionAction("ask", text);
+        } else if (typeof Zotero.__zoteroAgentFocusInput === "function") {
+          Zotero.__zoteroAgentFocusInput();
+        }
+      }
+    });
+    append({
+      label: t("ctxMenuExplainAnnotation"),
+      onCommand: async () => {
+        let text = await getAnnotationsTextFromReader(reader, ids);
+        if (text && typeof Zotero.__zoteroAgentSelectionAction === "function") {
+          Zotero.__zoteroAgentSelectionAction("explain", text);
+        }
+      }
+    });
+  };
+  Zotero.Reader.registerEventListener("createAnnotationContextMenu", readerAnnMenuHandler, pluginID);
 }
 
 function removeReaderButtons() {
@@ -409,8 +549,11 @@ async function startup({ id, rootURI }) {
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/i18n.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/config.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/history.js", { ignoreCache: true });
+  Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/agy.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/llm.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/context.js", { ignoreCache: true });
+  Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/mdCache.js", { ignoreCache: true });
+  Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/tools.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/markdown.js", { ignoreCache: true });
   Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/panel.js", { ignoreCache: true });
 
@@ -418,6 +561,7 @@ async function startup({ id, rootURI }) {
 
   Zotero.__zoteroAgentToggleDrawer = toggleDrawer;
   Zotero.__zoteroAgentSelectionAction = handleSelectionAction;
+  Zotero.__zoteroAgentFocusInput = focusAgentInput;
 
   registerReaderHooks(id);
 
@@ -482,6 +626,18 @@ function shutdown() {
       } catch (_e) {}
     }
     readerSelectionHandler = null;
+    if (readerViewMenuHandler && Zotero.Reader && typeof Zotero.Reader.unregisterEventListener === "function") {
+      try {
+        Zotero.Reader.unregisterEventListener("createViewContextMenu", readerViewMenuHandler);
+      } catch (_e) {}
+    }
+    readerViewMenuHandler = null;
+    if (readerAnnMenuHandler && Zotero.Reader && typeof Zotero.Reader.unregisterEventListener === "function") {
+      try {
+        Zotero.Reader.unregisterEventListener("createAnnotationContextMenu", readerAnnMenuHandler);
+      } catch (_e) {}
+    }
+    readerAnnMenuHandler = null;
     removeReaderButtons();
 
     if (Zotero.__zoteroAgentToggleDrawer === toggleDrawer) {
@@ -489,6 +645,9 @@ function shutdown() {
     }
     if (Zotero.__zoteroAgentSelectionAction === handleSelectionAction) {
       delete Zotero.__zoteroAgentSelectionAction;
+    }
+    if (Zotero.__zoteroAgentFocusInput === focusAgentInput) {
+      delete Zotero.__zoteroAgentFocusInput;
     }
     for (let win of [...windowControllers.keys()]) {
       removeWindowUI(win);

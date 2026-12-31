@@ -1,4 +1,4 @@
-/* global Zotero, Components, ZoteroAgentI18n, ZoteroAgentConfig, ZoteroAgentHistory, ZoteroAgentLLM, ZoteroAgentContext, ZoteroAgentMarkdown */
+/* global Zotero, Components, ZoteroAgentI18n, ZoteroAgentConfig, ZoteroAgentHistory, ZoteroAgentAgy, ZoteroAgentLLM, ZoteroAgentContext, ZoteroAgentTools, ZoteroAgentMarkdown */
 "use strict";
 
 var ZoteroAgentPanel = (function () {
@@ -47,6 +47,45 @@ var ZoteroAgentPanel = (function () {
     return `${mo}-${day} ${hh}:${mm}`;
   }
 
+  function estimateTextTokens(str) {
+    let s = String(str || "");
+    if (!s) return 0;
+    let cjk = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s.charCodeAt(i) > 0x2e80) cjk++;
+    }
+    let other = s.length - cjk;
+    return Math.ceil(cjk / 1.7 + other / 3.8);
+  }
+
+  function formatTokenCount(n) {
+    let v = Number(n) || 0;
+    if (v >= 1000000) return (v / 1000000).toFixed(v >= 10000000 ? 0 : 1) + "M";
+    if (v >= 1000) return (v / 1000).toFixed(v >= 100000 ? 0 : 1) + "k";
+    return String(Math.round(v));
+  }
+
+  function formatUsageBadge(usage) {
+    if (!usage || !usage.hasUsage) return "";
+    let prefix = usage.estimated ? "~" : "";
+    let inp = formatTokenCount(usage.inputTokens);
+    let out = formatTokenCount(usage.outputTokens);
+    let tot = formatTokenCount(usage.totalTokens || (usage.inputTokens + usage.outputTokens));
+    return `${prefix}↑${inp} ↓${out} · ${tot} tok`;
+  }
+
+  function formatUsageTooltip(usage) {
+    if (!usage || !usage.hasUsage) return "";
+    let parts = [
+      `Input: ${usage.inputTokens || 0}`,
+      `Output: ${usage.outputTokens || 0}`
+    ];
+    if (usage.reasoningTokens > 0) parts.push(`Thinking: ${usage.reasoningTokens}`);
+    if (usage.cachedTokens > 0) parts.push(`Cached: ${usage.cachedTokens}`);
+    parts.push(`Total: ${usage.totalTokens || (usage.inputTokens + usage.outputTokens)}`);
+    return parts.join(" | ");
+  }
+
   class PanelController {
     constructor(win, shadowRoot, cssText, { onClose }) {
       this._win = win;
@@ -62,11 +101,14 @@ var ZoteroAgentPanel = (function () {
       this._activeCtx = null;
       this._quotedText = "";
       this._isStreaming = false;
+      this._isCompacting = false;
       this._abortCtrl = null;
       this._testStatus = null; // { ok, text }
       this._fetchedModels = [];
       this._modelFilter = "";
       this._fetchingModels = false;
+      this._agyStatus = null; // null | { checked, installed, loggedIn, binaryPath, detail }
+      this._agyBusy = false;
 
       this._initShadow(cssText);
       this._loadHistoryAndContext();
@@ -85,6 +127,7 @@ var ZoteroAgentPanel = (function () {
         }
         if (this._mode === "chat") {
           this._renderMessages();
+          this._updateFooterHint();
         } else if (this._mode === "history") {
           this._renderHistoryView();
         }
@@ -144,6 +187,158 @@ var ZoteroAgentPanel = (function () {
       return this._messages;
     }
 
+    _getActiveContextSlice() {
+      let lastBreak = -1;
+      for (let i = this._messages.length - 1; i >= 0; i--) {
+        if (this._messages[i] && this._messages[i].isContextBreak) {
+          lastBreak = i;
+          break;
+        }
+      }
+      return lastBreak >= 0 ? this._messages.slice(lastBreak + 1) : this._messages;
+    }
+
+    _getSessionTotalTokens() {
+      let sum = 0;
+      for (let m of this._messages) {
+        if (m && m.usage && m.usage.hasUsage) {
+          sum += Number(m.usage.totalTokens) || (Number(m.usage.inputTokens) || 0) + (Number(m.usage.outputTokens) || 0);
+        }
+      }
+      return sum;
+    }
+
+    _estimateCurrentContextTokens() {
+      let activeSlice = this._getActiveContextSlice();
+      // Prefer exact lastContextTokens from the latest completed assistant turn within the active context slice
+      for (let i = activeSlice.length - 1; i >= 0; i--) {
+        let m = activeSlice[i];
+        if (m && m.role === "assistant" && m.usage && m.usage.hasUsage && m.usage.lastContextTokens > 0) {
+          let extra = 0;
+          for (let j = i + 1; j < activeSlice.length; j++) {
+            extra += estimateTextTokens(activeSlice[j].content);
+          }
+          return { tokens: m.usage.lastContextTokens + extra, exact: extra === 0 };
+        }
+      }
+      // Fallback estimate from visible context + active messages
+      let est = 350;
+      if (this._activeCtx) {
+        if (this._activeCtx.pageText) est += estimateTextTokens(this._activeCtx.pageText.slice(0, 7500));
+        if (this._activeCtx.abstractNote) est += estimateTextTokens(this._activeCtx.abstractNote.slice(0, 1500));
+        if (this._activeCtx.globalMemory) est += estimateTextTokens(this._activeCtx.globalMemory.slice(0, 3000));
+        if (this._activeCtx.paperMemory) est += estimateTextTokens(this._activeCtx.paperMemory.slice(0, 3000));
+        if (Array.isArray(this._activeCtx.annotations)) {
+          est += Math.min(2500, this._activeCtx.annotations.length * 45);
+        }
+      }
+      for (let m of activeSlice) {
+        if (!m.isError) est += estimateTextTokens(m.content);
+      }
+      return { tokens: est, exact: false };
+    }
+
+    _updateFooterHint() {
+      let wrap = this._shadow.getElementById("zaCtxStatusBar");
+      let hintEl = this._shadow.getElementById("zaModelHint");
+      let t = ZoteroAgentI18n.t;
+      let activeProfile = ZoteroAgentConfig.getActiveProfile(this._config);
+      let maxCtx = ZoteroAgentConfig.inferContextWindow(activeProfile);
+      let { tokens, exact } = this._estimateCurrentContextTokens();
+      let ratio = maxCtx > 0 ? Math.min(1, tokens / maxCtx) : 0;
+      let pct = (ratio * 100).toFixed(1);
+      let sessionTokens = this._getSessionTotalTokens();
+
+      if (hintEl) {
+        let modelLabel = (activeProfile && (activeProfile.model || activeProfile.name)) || "";
+        hintEl.textContent = modelLabel + (sessionTokens > 0 ? ` · 累计 ${formatTokenCount(sessionTokens)} tok` : "");
+      }
+
+      if (!wrap) return;
+      let levelClass = ratio >= 0.85 ? "is-danger" : ratio >= 0.65 ? "is-warn" : "";
+      let prefix = exact ? "" : "~";
+      let meterText = `${prefix}${formatTokenCount(tokens)} / ${formatTokenCount(maxCtx)} (${pct}%)`;
+      let meterTip = [
+        `${activeProfile ? (activeProfile.model || activeProfile.name) : ""}`,
+        `${t("ctxUsageLabel")}: ${prefix}${tokens.toLocaleString()} / ${maxCtx.toLocaleString()} (${pct}%)`,
+        sessionTokens > 0 ? `Session Total: ${sessionTokens.toLocaleString()} tok` : ""
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      let activeValid = this._getActiveContextSlice().filter((m) => !m.isError);
+      let canCompact = activeValid.length >= 4 && !this._isStreaming;
+      let canClearCtx = activeValid.length > 0 && !this._isStreaming && !this._isCompacting;
+      let canClearChat = this._messages.length > 0 && !this._isStreaming && !this._isCompacting;
+      let compactHtml =
+        canCompact || this._isCompacting
+          ? `<button id="zaCompactBtn" type="button" class="compact-btn" title="${escapeHtml(t("btnCompactTip"))}" ${this._isCompacting ? "disabled" : ""}>
+              ${escapeHtml(this._isCompacting ? t("compactingLabel") : t("btnCompact"))}
+            </button>`
+          : "";
+      let clearCtxHtml = canClearCtx
+        ? `<button id="zaClearCtxBtn" type="button" class="compact-btn" title="${escapeHtml(t("btnClearCtxTip"))}">
+            ${escapeHtml(t("btnClearCtx"))}
+          </button>`
+        : "";
+      let clearChatHtml = canClearChat
+        ? `<button id="zaClearChatBtn" type="button" class="compact-btn is-danger" title="${escapeHtml(t("btnClearChatTip"))}">
+            ${escapeHtml(t("btnClearChat"))}
+          </button>`
+        : "";
+
+      setHtml(
+        wrap,
+        `
+        <span class="ctx-meter ${levelClass}" title="${escapeHtml(meterTip)}">
+          <span class="ctx-meter-bar"><span class="ctx-meter-fill" style="width:${Math.min(100, Math.max(3, ratio * 100)).toFixed(1)}%"></span></span>
+          <span>${escapeHtml(meterText)}</span>
+        </span>
+        <div class="ctx-status-actions">
+          ${compactHtml}
+          ${clearCtxHtml}
+          ${clearChatHtml}
+        </div>
+        `
+      );
+
+      wrap.querySelector("#zaCompactBtn")?.addEventListener("click", () => {
+        this._compactConversation();
+      });
+
+      wrap.querySelector("#zaClearCtxBtn")?.addEventListener("click", () => {
+        this._clearContextBoundary();
+      });
+
+      wrap.querySelector("#zaClearChatBtn")?.addEventListener("click", () => {
+        this._clearCurrentChat();
+      });
+    }
+
+    _clearCurrentChat() {
+      if (this._isStreaming || this._isCompacting) return;
+      if (this._activeSessionId) {
+        this._sessions = this._sessions.filter((s) => s.id !== this._activeSessionId);
+        this._activeSessionId = null;
+      }
+      this._messages = [];
+      this._quotedText = "";
+      ZoteroAgentHistory.saveAll({ activeId: null, sessions: this._sessions }).catch(() => {});
+      this._renderMessages();
+      this._renderQuoteBox();
+      this._updateFooterHint();
+    }
+
+    _clearContextBoundary() {
+      if (this._isStreaming || this._isCompacting) return;
+      let activeValid = this._getActiveContextSlice().filter((m) => !m.isError);
+      if (activeValid.length === 0) return;
+      this._messages.push({ role: "assistant", content: "", isContextBreak: true, isError: false });
+      this._persistCurrentSession();
+      this._renderMessages();
+      this._updateFooterHint();
+    }
+
     async refreshContext() {
       try {
         this._activeCtx = await ZoteroAgentContext.getActiveContext(this._win);
@@ -154,6 +349,16 @@ var ZoteroAgentPanel = (function () {
       } catch (e) {
         Zotero.logError(e);
       }
+    }
+
+    focusInput() {
+      if (this._mode !== "chat") {
+        this._mode = "chat";
+        this._renderFull();
+      }
+      this.refreshContext();
+      let input = this._shadow.getElementById("zaInput");
+      if (input) input.focus();
     }
 
     async handleSelectionAction(action, selectedText) {
@@ -190,6 +395,11 @@ var ZoteroAgentPanel = (function () {
         )
         .join("");
 
+      let sessionTokens = this._getSessionTotalTokens();
+      let footerHint =
+        (activeProfile ? activeProfile.model : "") +
+        (sessionTokens > 0 ? ` · ${formatTokenCount(sessionTokens)} tok` : "");
+
       setHtml(
         this._root,
         `
@@ -214,10 +424,11 @@ var ZoteroAgentPanel = (function () {
           <div id="zaMessages" class="messages"></div>
           <div id="zaQuoteBox" class="quote-box ${this._quotedText ? "" : "hidden"}"></div>
           <div class="composer">
+            <div id="zaCtxStatusBar" class="ctx-status-bar"></div>
             <div class="composer-box">
               <textarea id="zaInput" class="composer-input" rows="2" placeholder="${escapeHtml(t("inputPlaceholder"))}"></textarea>
               <div class="composer-footer">
-                <span id="zaModelHint" class="composer-hint">${escapeHtml(activeProfile ? activeProfile.model : "")}</span>
+                <span id="zaModelHint" class="composer-hint"></span>
                 <button id="zaSendBtn" type="button" class="btn ${this._isStreaming ? "danger" : "primary"}">
                   ${escapeHtml(this._isStreaming ? t("btnStop") : t("btnSend"))}
                 </button>
@@ -237,10 +448,57 @@ var ZoteroAgentPanel = (function () {
         this._renderMessages();
         this._renderQuoteBox();
         this._bindComposerEvents();
+        this._updateFooterHint();
       } else if (this._mode === "history") {
         this._renderHistoryView();
       } else {
         this._renderSettingsView();
+      }
+    }
+
+    async _refreshAgyStatus() {
+      if (typeof ZoteroAgentAgy === "undefined") return;
+      this._agyBusy = true;
+      if (this._mode === "settings") this._renderSettingsView();
+      try {
+        let st = await ZoteroAgentAgy.getStatus();
+        this._agyStatus = { checked: true, ...st };
+      } catch (e) {
+        this._agyStatus = {
+          checked: true,
+          installed: false,
+          loggedIn: false,
+          binaryPath: "",
+          detail: e && e.message ? e.message : String(e)
+        };
+      } finally {
+        this._agyBusy = false;
+        if (this._mode === "settings") this._renderSettingsView();
+        else if (this._mode === "chat" && this._messages.length === 0) this._renderMessages();
+      }
+    }
+
+    async _triggerAgyLogin() {
+      if (this._agyBusy || typeof ZoteroAgentAgy === "undefined") return;
+      let t = ZoteroAgentI18n.t;
+      this._agyBusy = true;
+      this._testStatus = { ok: true, text: t("agyLoggingInNote") };
+      if (this._mode === "settings") this._renderSettingsView();
+      try {
+        let res = await ZoteroAgentAgy.launchLogin();
+        let st = await ZoteroAgentAgy.getStatus();
+        this._agyStatus = { checked: true, ...st };
+        if (res.ok || st.loggedIn) {
+          this._testStatus = { ok: true, text: t("agyLoginSuccess") };
+        } else {
+          this._testStatus = { ok: false, text: t("agyLoginFailed") + (res.detail || "") };
+        }
+      } catch (e) {
+        this._testStatus = { ok: false, text: t("agyLoginFailed") + (e && e.message ? e.message : String(e)) };
+      } finally {
+        this._agyBusy = false;
+        if (this._mode === "settings") this._renderSettingsView();
+        else this._renderMessages();
       }
     }
 
@@ -250,6 +508,10 @@ var ZoteroAgentPanel = (function () {
         this._editingProfileId = ev.target.value;
         ZoteroAgentConfig.save(this._config);
         this._renderFull();
+        let active = ZoteroAgentConfig.getActiveProfile(this._config);
+        if (active && active.protocol === "agy" && !this._agyStatus) {
+          this._refreshAgyStatus();
+        }
       });
 
       this._shadow.getElementById("zaNewChat")?.addEventListener("click", () => {
@@ -276,6 +538,12 @@ var ZoteroAgentPanel = (function () {
         this._editingProfileId = this._config.activeProfileId;
         this._testStatus = null;
         this._renderFull();
+        if (this._mode === "settings") {
+          let active = ZoteroAgentConfig.getActiveProfile(this._config);
+          if (active && active.protocol === "agy") {
+            this._refreshAgyStatus();
+          }
+        }
       });
 
       this._shadow.getElementById("zaCloseBtn")?.addEventListener("click", () => {
@@ -289,16 +557,24 @@ var ZoteroAgentPanel = (function () {
       let t = ZoteroAgentI18n.t;
       let ctx = this._activeCtx;
       let hasDoc = !!(ctx && ctx.title);
-      let pageLabel =
-        ctx && ctx.pageNumber ? t("ctxCurrentPage", { page: ctx.pageNumber }) : t("ctxCurrentPageGeneric");
-      let pageChars = ctx && ctx.pageText ? ctx.pageText.length : 0;
-      let pageTip = `${t("ctxToggleTip")} (${pageChars > 0 ? pageChars + " chars" : "no text"})`;
-      let annCount = ctx && ctx.annotations ? ctx.annotations.length : 0;
       let openTabs = (ctx && ctx.openTabs) || [];
-      let openTabsTip = openTabs.length
-        ? `${t("ctxToggleTip")}\n` +
-          openTabs.map((tb, idx) => `${idx + 1}. ${tb.isActive ? "★ " : ""}${tb.title}${tb.pageNumber ? " (P." + tb.pageNumber + ")" : ""}`).join("\n")
-        : t("ctxToggleTip");
+      let tags = [];
+
+      if (ctx && ctx.hasReader && ctx.pageNumber) {
+        let pText = ctx.pagesCount ? `P.${ctx.pageNumber}/${ctx.pagesCount}` : `P.${ctx.pageNumber}`;
+        let chars = ctx.pageText ? ctx.pageText.length : 0;
+        tags.push(`<span class="ctx-tag" title="${escapeHtml(chars > 0 ? chars + " chars" : "")}">${escapeHtml(pText)}</span>`);
+      }
+      if (hasDoc) {
+        let annCount = ctx && ctx.annotations ? ctx.annotations.length : 0;
+        tags.push(`<span class="ctx-tag">${escapeHtml(t("ctxAnnotations", { count: annCount }))}</span>`);
+      }
+      if (openTabs.length > 0) {
+        let openTip = openTabs
+          .map((tb, idx) => `${idx + 1}. ${tb.isActive ? "★ " : ""}${tb.title}${tb.pageNumber ? " (P." + tb.pageNumber + ")" : ""}`)
+          .join("\n");
+        tags.push(`<span class="ctx-tag" title="${escapeHtml(openTip)}">${escapeHtml(t("ctxOpenTabs", { count: openTabs.length }))}</span>`);
+      }
 
       setHtml(
         bar,
@@ -309,51 +585,14 @@ var ZoteroAgentPanel = (function () {
           </span>
           <button id="zaRefreshCtx" type="button" class="icon-btn" title="${escapeHtml(t("ctxRefreshTip"))}">↻</button>
         </div>
-        ${
-          hasDoc || openTabs.length > 0
-            ? `<div class="ctx-chips">
-                ${
-                  ctx && ctx.hasReader
-                    ? `<button type="button" data-ctx-toggle="includePageContext" class="ctx-chip ${this._config.includePageContext ? "is-on" : ""}" title="${escapeHtml(pageTip)}">
-                        <span class="chip-dot"></span>${escapeHtml(pageLabel)}
-                      </button>`
-                    : ""
-                }
-                ${
-                  hasDoc
-                    ? `<button type="button" data-ctx-toggle="includeAnnotations" class="ctx-chip ${this._config.includeAnnotations ? "is-on" : ""}" title="${escapeHtml(t("ctxToggleTip"))}">
-                        <span class="chip-dot"></span>${escapeHtml(t("ctxAnnotations", { count: annCount }))}
-                      </button>
-                      <button type="button" data-ctx-toggle="includeMetadata" class="ctx-chip ${this._config.includeMetadata ? "is-on" : ""}" title="${escapeHtml(t("ctxToggleTip"))}">
-                        <span class="chip-dot"></span>${escapeHtml(t("ctxMetadata"))}
-                      </button>`
-                    : ""
-                }
-                ${
-                  openTabs.length > 0
-                    ? `<button type="button" data-ctx-toggle="includeOpenTabs" class="ctx-chip ${this._config.includeOpenTabs ? "is-on" : ""}" title="${escapeHtml(openTabsTip)}">
-                        <span class="chip-dot"></span>${escapeHtml(t("ctxOpenTabs", { count: openTabs.length }))}
-                      </button>`
-                    : ""
-                }
-              </div>`
-            : ""
-        }
+        ${tags.length > 0 ? `<div class="ctx-meta-line">${tags.join("")}</div>` : ""}
         `
       );
 
       bar.querySelector("#zaRefreshCtx")?.addEventListener("click", () => {
         this.refreshContext();
       });
-
-      for (let btn of bar.querySelectorAll("[data-ctx-toggle]")) {
-        btn.addEventListener("click", () => {
-          let key = btn.dataset.ctxToggle;
-          this._config[key] = !this._config[key];
-          ZoteroAgentConfig.save(this._config);
-          this._renderContextBar();
-        });
-      }
+      this._updateFooterHint();
     }
 
     _renderQuoteBox() {
@@ -392,12 +631,25 @@ var ZoteroAgentPanel = (function () {
       let wasNearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 60;
 
       if (msgs.length === 0) {
-        let banner = !ready
-          ? `<div class="config-banner">
+        let banner = "";
+        if (activeProfile && activeProfile.protocol === "agy") {
+          if (this._agyStatus && !this._agyStatus.installed) {
+            banner = `<div class="config-banner">
+              <span>${escapeHtml(t("agyNotInstalled"))}</span>
+              <button id="zaBannerAgyInstall" type="button" class="btn primary">${escapeHtml(t("agyBtnInstall"))}</button>
+            </div>`;
+          } else if (this._agyStatus && !this._agyStatus.loggedIn) {
+            banner = `<div class="config-banner">
+              <span>${escapeHtml(t("agyInstalledNoLogin"))}</span>
+              <button id="zaBannerAgyLogin" type="button" class="btn primary" ${this._agyBusy ? "disabled" : ""}>${escapeHtml(t("agyBtnLogin"))}</button>
+            </div>`;
+          }
+        } else if (!ready) {
+          banner = `<div class="config-banner">
               <span>${escapeHtml(t("needConfigBanner"))}</span>
               <button id="zaBannerCfg" type="button" class="btn primary">${escapeHtml(t("openSettingsNow"))}</button>
-            </div>`
-          : "";
+            </div>`;
+        }
         let hasReader = !!(this._activeCtx && this._activeCtx.hasReader);
         let hasAnns = !!(this._activeCtx && this._activeCtx.annotations && this._activeCtx.annotations.length > 0);
         let quickHtml = hasReader
@@ -425,6 +677,23 @@ var ZoteroAgentPanel = (function () {
           this._renderFull();
         });
 
+        listEl.querySelector("#zaBannerAgyInstall")?.addEventListener("click", async () => {
+          this._mode = "settings";
+          this._renderFull();
+          try {
+            await ZoteroAgentAgy.launchInstall();
+            this._testStatus = { ok: true, text: t("agyInstallingNote") };
+            this._renderSettingsView();
+          } catch (e) {
+            this._testStatus = { ok: false, text: e && e.message ? e.message : String(e) };
+            this._renderSettingsView();
+          }
+        });
+
+        listEl.querySelector("#zaBannerAgyLogin")?.addEventListener("click", () => {
+          this._triggerAgyLogin();
+        });
+
         for (let qbtn of listEl.querySelectorAll("[data-quick]")) {
           qbtn.addEventListener("click", () => {
             let k = qbtn.dataset.quick;
@@ -442,10 +711,41 @@ var ZoteroAgentPanel = (function () {
 
       let html = msgs
         .map((m, idx) => {
+          if (m.isContextBreak) {
+            return `<div class="ctx-break-divider"><span>${escapeHtml(t("ctxBreakDivider"))}</span></div>`;
+          }
           if (m.role === "user") {
             return `<div class="msg role-user"><div class="msg-bubble">${escapeHtml(m.content)}</div></div>`;
           }
+          if (m.isSummary) {
+            return `
+              <div class="msg role-assistant is-summary">
+                <div class="msg-bubble">
+                  <details class="msg-summary-details">
+                    <summary>📦 ${escapeHtml(t("summaryCardTitle", { count: m.compactedCount || "?" }))}</summary>
+                    <div class="md-body">${ZoteroAgentMarkdown.render(m.content)}</div>
+                  </details>
+                </div>
+              </div>`;
+          }
           let isLastStreaming = this._isStreaming && idx === msgs.length - 1;
+          let steps = Array.isArray(m.toolSteps) ? m.toolSteps : [];
+          let toolsHtml = steps.length > 0
+            ? `<details class="msg-tools" ${isLastStreaming && !m.content ? "open" : ""}>
+                <summary>⚡ ${escapeHtml(t("toolStepsLabel", { count: steps.length }))}</summary>
+                <div class="msg-tool-list">
+                  ${steps
+                    .map(
+                      (st) =>
+                        `<div class="msg-tool-step ${st.status === "done" ? "is-done" : "is-running"}">
+                          <span class="tool-icon">${st.status === "done" ? "✓" : "⏳"}</span>
+                          <span>${escapeHtml(st.label)}</span>
+                        </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : "";
           let reasoningHtml = m.reasoning
             ? `<details class="msg-reasoning" ${isLastStreaming && !m.content ? "open" : ""}>
                 <summary>${escapeHtml(t("thinkingLabel"))}</summary>
@@ -454,15 +754,21 @@ var ZoteroAgentPanel = (function () {
             : "";
           let bodyHtml = m.content ? ZoteroAgentMarkdown.render(m.content) : "";
           let cursor = isLastStreaming ? `<span class="stream-cursor"></span>` : "";
+          let usageBadge = formatUsageBadge(m.usage);
+          let usageTip = formatUsageTooltip(m.usage);
           let actionsHtml = !isLastStreaming
             ? `<div class="msg-actions">
-                <button type="button" class="msg-act-btn" data-copy-idx="${idx}">${escapeHtml(t("btnCopy"))}</button>
-                ${idx === msgs.length - 1 ? `<button type="button" class="msg-act-btn" data-retry-idx="${idx}">${escapeHtml(t("btnRetry"))}</button>` : ""}
+                <div class="msg-actions-left">
+                  <button type="button" class="msg-act-btn" data-copy-idx="${idx}">${escapeHtml(t("btnCopy"))}</button>
+                  ${idx === msgs.length - 1 ? `<button type="button" class="msg-act-btn" data-retry-idx="${idx}">${escapeHtml(t("btnRetry"))}</button>` : ""}
+                </div>
+                ${usageBadge ? `<span class="msg-usage" title="${escapeHtml(usageTip)}">${escapeHtml(usageBadge)}</span>` : ""}
               </div>`
             : "";
           return `
             <div class="msg role-assistant ${m.isError ? "is-error" : ""}">
               <div class="msg-bubble">
+                ${toolsHtml}
                 ${reasoningHtml}
                 <div class="md-body">${bodyHtml}${cursor}</div>
               </div>
@@ -588,6 +894,84 @@ var ZoteroAgentPanel = (function () {
       await this._runAssistantTurn(msgs);
     }
 
+    async _compactConversation() {
+      if (this._isStreaming || this._isCompacting) return;
+      let lastBreak = -1;
+      for (let i = this._messages.length - 1; i >= 0; i--) {
+        if (this._messages[i] && this._messages[i].isContextBreak) {
+          lastBreak = i;
+          break;
+        }
+      }
+      let beforeBreak = lastBreak >= 0 ? this._messages.slice(0, lastBreak + 1) : [];
+      let activeMsgs = lastBreak >= 0 ? this._messages.slice(lastBreak + 1) : this._messages;
+      let validMsgs = activeMsgs.filter((m) => !m.isError);
+      if (validMsgs.length < 4) return;
+
+      let t = ZoteroAgentI18n.t;
+      let profile = ZoteroAgentConfig.getActiveProfile(this._config);
+      if (!ZoteroAgentConfig.isProfileReady(profile)) {
+        this._messages.push({ role: "assistant", content: t("errorNoKey"), isError: true });
+        this._renderMessages();
+        return;
+      }
+
+      let keepCount = Math.min(2, validMsgs.length - 2);
+      let toCompact = validMsgs.slice(0, validMsgs.length - keepCount);
+      let tail = validMsgs.slice(validMsgs.length - keepCount);
+
+      let prevCompacted = toCompact.reduce((acc, m) => acc + (m.isSummary ? (m.compactedCount || 1) : 1), 0);
+      let transcript = toCompact
+        .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${String(m.content || "").slice(0, 3000)}`)
+        .join("\n\n");
+
+      this._isCompacting = true;
+      this._updateFooterHint();
+
+      let summaryText = "";
+      try {
+        await ZoteroAgentLLM.streamChat({
+          profile,
+          systemPrompt:
+            "You are a precise conversation compactor. Summarize the earlier conversation into compact, structured bullet points in the user's language. Preserve: (1) user's goals & constraints, (2) key paper facts, technical conclusions, and exact page numbers cited, (3) unresolved questions. Be concise and factual.",
+          messages: [{ role: "user", content: "Please compact this earlier conversation:\n\n" + transcript.slice(0, 24000) }],
+          onDelta: (c) => {
+            summaryText += c;
+          }
+        });
+
+        let cleanSummary = summaryText.trim();
+        if (cleanSummary) {
+          let cleanTail = tail.map((m) => ({
+            ...m,
+            usage: m.usage ? { ...m.usage, lastContextTokens: 0 } : null
+          }));
+          this._messages = [
+            ...beforeBreak,
+            {
+              role: "assistant",
+              content: cleanSummary,
+              isSummary: true,
+              compactedCount: prevCompacted,
+              isError: false
+            },
+            ...cleanTail
+          ];
+          this._persistCurrentSession();
+        }
+      } catch (e) {
+        this._messages.push({
+          role: "assistant",
+          content: t("compactFailed") + (e && e.message ? e.message : String(e)),
+          isError: true
+        });
+      } finally {
+        this._isCompacting = false;
+        this._renderMessages();
+        this._updateFooterHint();
+      }
+    }
+
     async _sendUserMessage(promptText) {
       if (this._isStreaming) return;
       let msgs = this._getMessages();
@@ -606,7 +990,7 @@ var ZoteroAgentPanel = (function () {
         return;
       }
 
-      // Refresh current page right before sending so the latest scrolled page is captured
+      // Refresh active context right before sending so the latest scrolled page & open tabs are always up to date
       try {
         this._activeCtx = await ZoteroAgentContext.getActiveContext(this._win);
         this._renderContextBar();
@@ -614,18 +998,28 @@ var ZoteroAgentPanel = (function () {
 
       let baseSys = (this._config.systemPrompt && this._config.systemPrompt.trim()) || ZoteroAgentConfig.DEFAULT_SYSTEM_PROMPT;
       let sysPrompt = ZoteroAgentContext.buildSystemPromptWithContext(baseSys, this._activeCtx, {
-        includePageContext: this._config.includePageContext,
-        includeAnnotations: this._config.includeAnnotations,
-        includeMetadata: this._config.includeMetadata,
-        includeOpenTabs: this._config.includeOpenTabs
+        includePageContext: true,
+        includeFullPdf: false,
+        includeAnnotations: true,
+        includeMetadata: true,
+        includeOpenTabs: true
       });
 
-      let historyForApi = msgs
-        .filter((m) => !m.isError)
+      let activeSlice = this._getActiveContextSlice();
+      let summaryBlocks = activeSlice.filter((m) => !m.isError && m.isSummary && m.content).map((m) => m.content);
+      if (summaryBlocks.length > 0) {
+        sysPrompt += "\n\n=== Earlier Conversation Summary ===\n" + summaryBlocks.join("\n\n");
+      }
+
+      let historyForApi = activeSlice
+        .filter((m) => !m.isError && !m.isSummary && !m.isContextBreak)
         .slice(-16)
         .map((m) => ({ role: m.role, content: m.content }));
+      while (historyForApi.length > 0 && historyForApi[0].role !== "user") {
+        historyForApi.shift();
+      }
 
-      let assistantMsg = { role: "assistant", content: "", reasoning: "", isError: false };
+      let assistantMsg = { role: "assistant", content: "", reasoning: "", toolSteps: [], usage: null, isError: false };
       msgs.push(assistantMsg);
 
       this._isStreaming = true;
@@ -647,7 +1041,33 @@ var ZoteroAgentPanel = (function () {
           profile,
           systemPrompt: sysPrompt,
           messages: historyForApi,
+          tools: ZoteroAgentTools.TOOL_DEFINITIONS,
+          executeTool: (name, args) => ZoteroAgentTools.executeTool(this._win, name, args),
           signal: this._abortCtrl.signal,
+          onUsage: (u) => {
+            assistantMsg.usage = u;
+            this._updateFooterHint();
+          },
+          onToolStart: (call) => {
+            assistantMsg.toolSteps.push({
+              id: call.id,
+              name: call.name,
+              label: ZoteroAgentTools.summarizeToolCall(call.name, call.args, null) + "…",
+              status: "running"
+            });
+            this._renderMessages(true);
+          },
+          onToolDone: (call, result) => {
+            let step = assistantMsg.toolSteps.find((s) => s.id === call.id);
+            let label = ZoteroAgentTools.summarizeToolCall(call.name, call.args, result);
+            if (step) {
+              step.label = label;
+              step.status = "done";
+            } else {
+              assistantMsg.toolSteps.push({ id: call.id, name: call.name, label, status: "done" });
+            }
+            this._renderMessages(true);
+          },
           onReasoning: (chunk) => {
             assistantMsg.reasoning += chunk;
             throttledRender();
@@ -669,6 +1089,7 @@ var ZoteroAgentPanel = (function () {
         this._abortCtrl = null;
         this._persistCurrentSession();
         this._updateSendBtn();
+        this._updateFooterHint();
         this._renderMessages(true);
       }
     }
@@ -819,6 +1240,38 @@ var ZoteroAgentPanel = (function () {
             </div>`
           : "";
 
+      let isAgy = prof.protocol === "agy";
+      let agyCardHtml = "";
+      if (isAgy) {
+        let st = this._agyStatus;
+        let dotCls = !st ? "warn" : st.loggedIn ? "ok" : st.installed ? "warn" : "err";
+        let stText = !st
+          ? t("agyStatusChecking")
+          : st.loggedIn
+          ? t("agyReady")
+          : st.installed
+          ? t("agyInstalledNoLogin")
+          : t("agyNotInstalled");
+        let detailLine = st && st.detail ? `<div class="agy-detail">${escapeHtml(st.detail.slice(0, 180))}</div>` : "";
+        let actionBtns = [];
+        if (st && !st.installed) {
+          actionBtns.push(`<button id="zaAgyInstall" type="button" class="btn primary" ${this._agyBusy ? "disabled" : ""}>${escapeHtml(t("agyBtnInstall"))}</button>`);
+        } else if (st && !st.loggedIn) {
+          actionBtns.push(`<button id="zaAgyLogin" type="button" class="btn primary" ${this._agyBusy ? "disabled" : ""}>${escapeHtml(t("agyBtnLogin"))}</button>`);
+        } else if (st && st.loggedIn) {
+          actionBtns.push(`<button id="zaAgyLogin" type="button" class="btn" ${this._agyBusy ? "disabled" : ""}>${escapeHtml(t("agyBtnRelogin"))}</button>`);
+        }
+        actionBtns.push(`<button id="zaAgyRecheck" type="button" class="btn" ${this._agyBusy ? "disabled" : ""}>${escapeHtml(t("agyBtnRecheck"))}</button>`);
+        agyCardHtml = `
+          <div class="agy-card">
+            <div class="agy-status-row">
+              <span><span class="agy-dot ${dotCls}"></span>${escapeHtml(stText)}</span>
+            </div>
+            ${detailLine}
+            <div class="row">${actionBtns.join("")}</div>
+          </div>`;
+      }
+
       setHtml(
         view,
         `
@@ -849,18 +1302,21 @@ var ZoteroAgentPanel = (function () {
         <div class="field">
           <label>${escapeHtml(t("fieldProtocol"))}</label>
           <select id="zaProfProto" class="ctrl-select">
+            <option value="agy" ${prof.protocol === "agy" ? "selected" : ""}>${escapeHtml(t("protocolAgy"))}</option>
             <option value="openai" ${prof.protocol === "openai" ? "selected" : ""}>${escapeHtml(t("protocolOpenAI"))}</option>
             <option value="gemini" ${prof.protocol === "gemini" ? "selected" : ""}>${escapeHtml(t("protocolGemini"))}</option>
             <option value="anthropic" ${prof.protocol === "anthropic" ? "selected" : ""}>${escapeHtml(t("protocolAnthropic"))}</option>
           </select>
         </div>
 
-        <div class="field">
+        ${agyCardHtml}
+
+        <div class="field ${isAgy ? "hidden" : ""}">
           <label>${escapeHtml(t("fieldBaseUrl"))}</label>
           <input id="zaProfBase" type="text" class="ctrl-input" value="${escapeHtml(prof.baseUrl)}" placeholder="https://api.openai.com/v1" />
         </div>
 
-        <div class="field">
+        <div class="field ${isAgy ? "hidden" : ""}">
           <label>${escapeHtml(t("fieldApiKey"))}</label>
           <input id="zaProfKey" type="password" class="ctrl-input" value="${escapeHtml(prof.apiKey || "")}" placeholder="${escapeHtml(t("fieldApiKeyPlaceholder"))}" />
         </div>
@@ -873,8 +1329,8 @@ var ZoteroAgentPanel = (function () {
             </button>
           </div>
           <div class="row">
-            <input id="zaProfModel" type="text" class="ctrl-input" style="flex:2;" value="${escapeHtml(prof.model)}" />
-            <input id="zaProfTemp" type="number" step="0.1" min="0" max="2" class="ctrl-input" style="width:72px;" value="${escapeHtml(prof.temperature ?? 0.3)}" title="${escapeHtml(t("fieldTemp"))}" />
+            <input id="zaProfModel" type="text" class="ctrl-input" style="flex:2;" value="${escapeHtml(prof.model)}" placeholder="${isAgy ? escapeHtml(t("agyModelPlaceholder")) : ""}" />
+            <input id="zaProfTemp" type="number" step="0.1" min="0" max="2" class="ctrl-input ${isAgy ? "hidden" : ""}" style="width:72px;" value="${escapeHtml(prof.temperature ?? 0.3)}" title="${escapeHtml(t("fieldTemp"))}" />
           </div>
           ${modelPickerHtml}
         </div>
@@ -915,6 +1371,37 @@ var ZoteroAgentPanel = (function () {
         this._fetchedModels = [];
         this._modelFilter = "";
         this._renderSettingsView();
+        let nextProf = this._config.profiles.find((p) => p.id === this._editingProfileId);
+        if (nextProf && nextProf.protocol === "agy") {
+          this._refreshAgyStatus();
+        }
+      });
+
+      view.querySelector("#zaProfProto")?.addEventListener("change", () => {
+        collectProfileFromForm();
+        this._renderSettingsView();
+        if (prof.protocol === "agy") {
+          this._refreshAgyStatus();
+        }
+      });
+
+      view.querySelector("#zaAgyRecheck")?.addEventListener("click", () => {
+        this._refreshAgyStatus();
+      });
+
+      view.querySelector("#zaAgyInstall")?.addEventListener("click", async () => {
+        try {
+          await ZoteroAgentAgy.launchInstall();
+          this._testStatus = { ok: true, text: t("agyInstallingNote") };
+          this._renderSettingsView();
+        } catch (e) {
+          this._testStatus = { ok: false, text: e && e.message ? e.message : String(e) };
+          this._renderSettingsView();
+        }
+      });
+
+      view.querySelector("#zaAgyLogin")?.addEventListener("click", () => {
+        this._triggerAgyLogin();
       });
 
       view.querySelector("#zaAddProfile")?.addEventListener("click", () => {
@@ -951,12 +1438,16 @@ var ZoteroAgentPanel = (function () {
         chip.addEventListener("click", () => {
           let pr = ZoteroAgentConfig.PRESETS.find((x) => x.key === chip.dataset.preset);
           if (!pr) return;
-          view.querySelector("#zaProfName").value = pr.name;
-          view.querySelector("#zaProfProto").value = pr.protocol;
-          view.querySelector("#zaProfBase").value = pr.baseUrl;
-          view.querySelector("#zaProfModel").value = pr.model;
+          prof.name = pr.name;
+          prof.protocol = pr.protocol;
+          prof.baseUrl = pr.baseUrl;
+          prof.model = pr.model;
           this._fetchedModels = [];
           this._modelFilter = "";
+          this._renderSettingsView();
+          if (pr.protocol === "agy") {
+            this._refreshAgyStatus();
+          }
         });
       }
 

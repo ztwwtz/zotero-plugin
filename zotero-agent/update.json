@@ -3,8 +3,8 @@
     "agent@zotero.local": {
       "updates": [
         {
-          "version": "0.1.6",
-          "update_link": "https://github.com/ztwwtz/zotero-plugin/releases/download/agent-v0.1.6/zotero-agent-0.1.6.xpi",
+          "version": "0.3.6",
+          "update_link": "https://github.com/ztwwtz/zotero-plugin/releases/download/agent-v0.3.6/zotero-agent-0.3.6.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",
